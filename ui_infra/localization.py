@@ -10,7 +10,7 @@ SUPPORTED_LANGUAGES = ('en', 'fr')
 
 TRANSLATIONS: Dict[str, Dict[str, str]] = {
     'en': {
-        'app.title': 'iko jidai',
+        'app.title': 'ProcessKMS',
         'topbar.acting_as': 'Acting as:',
         'topbar.role': 'Role',
         'topbar.role_only_fmt': 'Role: {role}',
@@ -5852,7 +5852,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'administration.v2.settings.preview.icon_size_row': 'Icon size: {value}',
     },
     'fr': {
-        'app.title': 'iko jidai',
+        'app.title': 'ProcessKMS',
         'topbar.acting_as': 'Utilisateur actif :',
         'topbar.role': 'Rôle',
         'topbar.role_only_fmt': 'Rôle : {role}',
