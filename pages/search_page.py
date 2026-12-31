@@ -33,7 +33,7 @@ TYPE_INFO = {
     'ADR': ('\U0001f4cb', 'search.v2.type_badge.decision_record', 'warning'),
     'SOP': ('\U0001f4d1', 'search.v2.type_badge.procedure', 'info'),
     'FAQ': ('❓', 'search.v2.type_badge.faq', 'secondary'),
-    'Checklist': ('☑️', 'search.v2.type_badge.checklist', 'info'),
+    'CHECKLIST': ('☑️', 'search.v2.type_badge.checklist', 'info'),
     'AAR': ('\U0001f4da', 'search.v2.type_badge.lessons_learned', 'secondary'),
 }
 
@@ -46,7 +46,7 @@ def _type_filter_map(tr):
         tr('search.v2.filter.type.decision_records', default='Decision Records'): {'ADR'},
         tr('search.v2.filter.type.procedures', default='Procedures'): {'SOP'},
         tr('search.v2.filter.type.faqs', default='FAQs'): {'FAQ'},
-        tr('search.v2.filter.type.checklists', default='Checklists'): {'Checklist'},
+        tr('search.v2.filter.type.checklists', default='Checklists'): {'CHECKLIST'},
         tr('search.v2.filter.type.lessons_learned', default='Lessons Learned'): {'AAR'},
     }
 
@@ -57,6 +57,8 @@ def _status_filter_map(tr):
         tr('search.v2.filter.status.published', default='Published'): {'Published'},
         tr('search.v2.filter.status.under_review', default='Under Review'): {'Under Review'},
         tr('search.v2.filter.status.draft', default='Draft'): {'Draft'},
+        tr('status.superseded', default='Superseded'): {'Superseded'},
+        tr('status.retired', default='Retired'): {'Retired'},
     }
 
 
@@ -276,7 +278,7 @@ class SearchPageMixin:
         filter_row.grid(row=2, column=0, sticky='ew', padx=PADX, pady=(0, 6))
         ttk.Label(filter_row, text=self._v2('filter.type.label', default='Type:')).grid(row=0, column=0, padx=(0, 6))
         self.search_type_filter_var = tk.StringVar(value=self._v2('filter.type.all', default='All types'))
-        type_values = list(_type_filter_map(self._v2).keys())
+        type_values = list(_type_filter_map(self.tr).keys())
         self._type_filter_combo = ttk.Combobox(
             filter_row,
             textvariable=self.search_type_filter_var,
@@ -289,7 +291,7 @@ class SearchPageMixin:
 
         ttk.Label(filter_row, text=self._v2('filter.status.label', default='Status:')).grid(row=0, column=2, padx=(0, 6))
         self.search_status_filter_var = tk.StringVar(value=self._v2('filter.status.all', default='All statuses'))
-        status_values = list(_status_filter_map(self._v2).keys())
+        status_values = list(_status_filter_map(self.tr).keys())
         self._status_filter_combo = ttk.Combobox(
             filter_row,
             textvariable=self.search_status_filter_var,
@@ -735,7 +737,7 @@ class SearchPageMixin:
         results = run_unified_search(query)
         self._get_search_process_catalog()
         by_id = self._search_processes_by_id
-        asset_ids = [item.get('asset_id') for item in results if item.get('result_type') in ('ADR', 'KA')]
+        asset_ids = [item.get('asset_id') for item in results if item.get('result_type') != 'Process']
         asset_rows = get_knowledge_assets_by_ids(asset_ids)
         assets_by_id = {asset['id']: asset for asset in asset_rows}
 
@@ -791,8 +793,8 @@ class SearchPageMixin:
     def _apply_filters(self):
         if not self._search_has_run:
             return
-        type_map = _type_filter_map(self._v2)
-        status_map = _status_filter_map(self._v2)
+        type_map = _type_filter_map(self.tr)
+        status_map = _status_filter_map(self.tr)
         type_filter = type_map.get(self.search_type_filter_var.get())
         status_filter = status_map.get(self.search_status_filter_var.get())
 
@@ -840,14 +842,14 @@ class SearchPageMixin:
             display_name = row['name']
             if not can_view:
                 display_name = '\U0001f512  ' + (
-                    self._sch('restricted.process', default='[Restricted] process #{id}', id=row['item_id'])
+                    self._sch('restricted.process', default='[Access denied] process #{id}', id=row['item_id'])
                     if asset_type_label == 'Process'
-                    else self._sch('restricted.asset', default='[Restricted] Asset #{id}', id=row['item_id'])
+                    else self._sch('restricted.asset', default='[Access denied] Asset #{id}', id=row['item_id'])
                 )
                 status = self._sch('restricted.status', default='Restricted')
                 version = self._sch('common.none', default='—')
             else:
-                status = row['status']
+                status = self.tr_status(row['status'])
                 version = row['version']
             self.search_results_tv.insert(
                 '',
@@ -1017,7 +1019,7 @@ class SearchPageMixin:
         )
         self.last_opened_result_process_id = linked_process_id
         self.last_opened_result_asset_type = asset_type
-        self.last_opened_result_asset_id = item_id if asset_type in ('ADR', 'KA') else None
+        self.last_opened_result_asset_id = item_id if asset_type != 'Process' else None
 
         # Reveal the contextual feedback row now that the user has actually
         # engaged with a result.

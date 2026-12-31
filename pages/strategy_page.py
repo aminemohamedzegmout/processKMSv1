@@ -1,3 +1,4 @@
+from data.clock import utc_now
 import importlib
 import importlib.util
 import tkinter as tk
@@ -986,7 +987,7 @@ class StrategyPageMixin:
                 age_days = '—'
                 if row.get('created_at'):
                     try:
-                        age_days = (datetime.utcnow() - datetime.fromisoformat(row.get('created_at'))).days
+                        age_days = (utc_now() - datetime.fromisoformat(row.get('created_at'))).days
                     except Exception:
                         age_days = '—'
                 self.strategy_candidate_tree.insert('', 'end', iid=str(row['id']), values=(row.get('title'), row.get('disposition'), row.get('strategy_id') or '—', row.get('feedback_category') or '—', row.get('promotion_status') or '—', row.get('reviewed_at') or '—', age_days, row.get('updated_at')))

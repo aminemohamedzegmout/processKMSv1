@@ -1,8 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from database import ROLES, normalize_role
-from data.repositories.governance_repo import clear_pending_feedback
+from database import ROLES, AssetVersionConflict, normalize_role
 from services.activity_service import (
     add_bookmark,
     bookmark_feature_enabled,
@@ -663,7 +662,7 @@ class MyWorkPageMixin:
             return self._mw_t('type.process', default='Process')
         if row.get('item_type') == 'asset':
             asset_type = (row.get('asset_type') or row.get('entity_kind') or 'ADR').upper()
-            return self._mw_t('type.adr', default='ADR') if asset_type == 'ADR' else self._mw_t('type.ka', default='KA')
+            return self._mw_t('type.' + asset_type.lower(), default=asset_type)
         if row.get('item_type') == 'summary':
             return self._mw_t('type.summary', default='Summary')
         return self._mw_t('type.search', default='Search')
@@ -674,11 +673,11 @@ class MyWorkPageMixin:
         if row.get('item_type') == 'process':
             if can_view:
                 return row.get('name') or row.get('title') or ''
-            return self._mw_t('restricted.process_prefix_fmt', default='[Restricted] process #{id}', id=row.get('id'))
+            return self._mw_t('restricted.process_prefix_fmt', default='[Access denied] process #{id}', id=row.get('id'))
         if row.get('item_type') == 'asset':
             if can_view:
                 return row.get('title') or ''
-            return self._mw_t('restricted.asset_prefix_fmt', default='[Restricted] asset #{id}', id=row.get('id'))
+            return self._mw_t('restricted.asset_prefix_fmt', default='[Access denied] asset #{id}', id=row.get('id'))
         return row.get('title') or ''
 
     def _my_work_view_permission(self, row):
@@ -823,8 +822,13 @@ class MyWorkPageMixin:
                     messagebox.showwarning(self._mw_t('dialog.action_unavailable_title', default='Action unavailable'), action_unavailable_text(action, stale_action_text(action)))
                     self.refresh_my_work()
                     return
-                clear_pending_feedback('process', row['id'])
-                update_process_status(row['id'], 'Under Review', actor_id=self.current_user_actor_id, context='My Work')
+                try:
+                    update_process_status(row['id'], 'Under Review', actor_id=self.current_user_actor_id, context='My Work')
+                except (PermissionError, ValueError):
+                    return messagebox.showwarning(
+                        self._mw_t('dialog.action_unavailable_title', default='Action unavailable'),
+                        self.tr('model.process.dialog.refresh'),
+                    )
             else:
                 asset = get_knowledge_asset(row['id'])
                 if not asset:
@@ -836,7 +840,6 @@ class MyWorkPageMixin:
                     messagebox.showwarning(self._mw_t('dialog.action_unavailable_title', default='Action unavailable'), action_unavailable_text(action, reason))
                     self.refresh_my_work()
                     return
-                clear_pending_feedback('asset', row['id'])
                 update_knowledge_asset_status(row['id'], 'Under Review', actor_id=self.current_user_actor_id, context='My Work')
         elif action == 'Approve Publish':
             if row.get('item_type') == 'process':
@@ -850,7 +853,13 @@ class MyWorkPageMixin:
                     messagebox.showwarning(self._mw_t('dialog.action_unavailable_title', default='Action unavailable'), action_unavailable_text(action, stale_action_text(action)))
                     self.refresh_my_work()
                     return
-                update_process_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='My Work')
+                try:
+                    update_process_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='My Work')
+                except (PermissionError, ValueError):
+                    return messagebox.showwarning(
+                        self._mw_t('dialog.action_unavailable_title', default='Action unavailable'),
+                        self.tr('model.process.dialog.refresh'),
+                    )
             else:
                 asset = get_knowledge_asset(row['id'])
                 if not asset:
@@ -862,7 +871,13 @@ class MyWorkPageMixin:
                     messagebox.showwarning(self._mw_t('dialog.action_unavailable_title', default='Action unavailable'), action_unavailable_text(action, reason))
                     self.refresh_my_work()
                     return
-                update_knowledge_asset_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='My Work')
+                try:
+                    update_knowledge_asset_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='My Work')
+                except AssetVersionConflict:
+                    return messagebox.showwarning(
+                        self._mw_t('dialog.action_unavailable_title', default='Action unavailable'),
+                        self.tr('model.ka.dialog.version_conflict', default='This version cannot be published because its predecessor is no longer current.'),
+                    )
         elif action == 'Open for Revision':
             self._my_work_open_row(row)
             return

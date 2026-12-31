@@ -1,5 +1,6 @@
 """Evidence/timeline/compliance repository with real data composition ownership."""
 
+from data.clock import utc_now
 import csv
 import json
 import logging
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from database import (
     ROLES,
+    get_access_groups,
     get_access_groups_for_actor,
     get_connection,
     get_employee_role,
@@ -100,8 +102,19 @@ def _normalize_timeline_event_from_audit(row):
             'timestamp': payload.get('timestamp') or row['ts'],
             'source': 'item_event',
         })
+        # v1.0.0 labelled a return to draft as a resubmission.
+        if event['event_type'] == 'Resubmitted' and event['to_status'] == 'Draft':
+            event['event_type'] = 'Changes Requested'
     else:
         notes = row.get('notes') or ''
+        for field in ('before_json', 'after_json'):
+            try:
+                image = json.loads(row.get(field) or '{}')
+            except (ValueError, TypeError):
+                continue
+            if isinstance(image, dict) and image.get('version'):
+                event['version'] = image['version']
+                break
         if '->' in notes:
             parts = notes.split('->', 1)
             event['from_status'] = parts[0].strip() or None
@@ -111,25 +124,48 @@ def _normalize_timeline_event_from_audit(row):
 
 def get_item_timeline(entity_type, entity_id, limit=400):
     c = get_connection().cursor()
+    types = [entity_type]
+    if entity_type == 'knowledge_asset':
+        types.extend(('adr_content', 'ka_content', 'sop_content', 'faq_content', 'checklist_content', 'aar_content'))
+    placeholders = ', '.join('?' for _ in types)
     rows = c.execute(
-        '''
-        SELECT id, ts, actor_id, COALESCE(actor_name, '') AS actor_name, action, COALESCE(notes, '') AS notes
+        f'''
+        SELECT id, ts, actor_id, COALESCE(actor_name, '') AS actor_name, action, COALESCE(notes, '') AS notes,
+               before_json, after_json, entity_type
           FROM audit_log
-         WHERE entity_type=? AND entity_id=?
+         WHERE entity_type IN ({placeholders}) AND entity_id=?
          ORDER BY datetime(ts) DESC, id DESC
          LIMIT ?
         ''',
-        (entity_type, int(entity_id), int(limit)),
+        (*types, int(entity_id), int(limit)),
     ).fetchall()
-    cols = ['id', 'ts', 'actor_id', 'actor_name', 'action', 'notes']
+    cols = ['id', 'ts', 'actor_id', 'actor_name', 'action', 'notes', 'before_json', 'after_json', 'entity_type']
     normalized = []
     for tup in rows:
         row = dict(zip(cols, tup))
         ev = _normalize_timeline_event_from_audit(row)
+        if row['entity_type'].endswith('_content'):
+            ev['event_type'] = 'Content Created' if row['action'] == 'CREATE' else 'Content Updated'
+            ev['source'] = row['entity_type']
+            if row['notes'].startswith('version='):
+                ev['version'] = row['notes'].split('=', 1)[1]
+            ev['summary'] = f"{row['entity_type']} (audit #{row['id']})"
+        # A state write has both a machine record and a human-readable item
+        # event. Keep raw records in audit_log and show its paired event once.
+        if normalized and row['action'] in ('STATUS_CHANGE', 'PUBLISH', 'RETIRE', 'SUPERSEDE', 'MARK_REVIEWED'):
+            previous = normalized[-1]
+            if (previous['source'] == 'item_event' and previous['actor_id'] == ev['actor_id']
+                    and previous['version'] == ev['version']
+                    and ((previous['from_status'], previous['to_status']) == (ev['from_status'], ev['to_status'])
+                         or (row['action'] == 'MARK_REVIEWED' and previous['event_type'] == 'Marked Reviewed'))):
+                continue
         normalized.append(ev)
         _debug(f"[timeline] appended event type={ev.get('event_type')} actor={ev.get('actor_id')} at={ev.get('timestamp')}")
 
     item_type = 'process' if entity_type == 'process' else 'asset'
+    table = 'processes' if item_type == 'process' else 'knowledge_assets'
+    version_row = c.execute(f'SELECT version FROM {table} WHERE id=?', (entity_id,)).fetchone()
+    item_version = version_row[0] if version_row else None
     for rc in get_review_comments(item_type, entity_id, limit=100):
         normalized.append({
             'timestamp': rc.get('created_at'),
@@ -140,7 +176,7 @@ def get_item_timeline(entity_type, entity_id, limit=400):
             'details': rc.get('message') or '',
             'from_status': rc.get('from_status'),
             'to_status': rc.get('to_status'),
-            'version': None,
+            'version': item_version,
             'source': 'review_comments',
         })
 
@@ -165,7 +201,7 @@ def get_item_timeline(entity_type, entity_id, limit=400):
                 'details': notes or '',
                 'from_status': None,
                 'to_status': None,
-                'version': None,
+                'version': item_version,
                 'source': 'ka_feedback',
             })
 
@@ -178,11 +214,11 @@ def _normalize_evidence_kind(entity_type):
     kind = (entity_type or '').strip().lower()
     if kind in ('process', 'p'):
         return 'Process', 'process'
-    if kind in ('adr',):
-        return 'ADR', 'knowledge_asset'
+    if kind in ('adr', 'sop', 'checklist', 'faq', 'aar'):
+        return kind.upper(), 'knowledge_asset'
     if kind in ('ka', 'knowledge_asset', 'asset'):
         return 'KA', 'knowledge_asset'
-    raise ValueError('Unsupported entity_type. Use Process, ADR, or KA.')
+    raise ValueError('Unsupported entity_type. Use Process or a knowledge asset type.')
 
 
 def _actor_display(actor_id):
@@ -208,24 +244,19 @@ def _effective_actor_for_visibility(actor_id):
     return normalize_actor(None, ROLES['ADMIN'], all_groups)
 
 
-def _lineage_for_asset(asset_id, timeline):
-    previous_id = None
-    for ev in timeline:
-        details = ev.get('details') or ''
-        if 'source_id=' in details:
-            try:
-                previous_id = int(details.split('source_id=', 1)[1].split()[0].strip().strip(','))
-                break
-            except Exception:
-                continue
-    next_rows = []
-    for ev in get_item_timeline('knowledge_asset', asset_id, limit=800):
-        if ev.get('event_type') != 'New Version Created':
-            continue
-        details = ev.get('details') or ''
-        if f'source_id={asset_id}' in details:
-            next_rows.append(ev)
-    return previous_id, next_rows
+def _lineage_for_asset(asset_id, timeline=None):
+    """Follow stored IDs in both directions, even outside the timeline's date window."""
+    conn = get_connection()
+    previous = conn.execute(
+        'SELECT supersedes_asset_id FROM knowledge_assets WHERE id=?', (asset_id,)
+    ).fetchone()
+    children = conn.execute(
+        'SELECT id, version, status FROM knowledge_assets WHERE supersedes_asset_id=? ORDER BY id DESC',
+        (asset_id,),
+    ).fetchall()
+    return (previous[0] if previous else None), [
+        {'id': row[0], 'version': row[1], 'status': row[2]} for row in children
+    ]
 
 
 def build_item_evidence(entity_type, entity_id, actor_id=None):
@@ -234,6 +265,8 @@ def build_item_evidence(entity_type, entity_id, actor_id=None):
     entity = get_process_by_id(entity_id) if kind == 'Process' else get_knowledge_asset(entity_id)
     if not entity:
         return None
+    if timeline_entity == 'knowledge_asset':
+        kind = entity['asset_type'].upper()
 
     from policy.governance_policy import can_actor_view_entity, evaluate_queue_membership, get_allowed_actions, normalize_entity
 
@@ -300,33 +333,33 @@ def build_item_evidence(entity_type, entity_id, actor_id=None):
     c = get_connection().cursor()
     created_at = None
     created_row = c.execute(
-        "SELECT ts FROM audit_log WHERE entity_type=? AND entity_id=? AND action='CREATE' ORDER BY datetime(ts) ASC, id ASC LIMIT 1",
+        "SELECT ts, actor_id, actor_name FROM audit_log WHERE entity_type=? AND entity_id=? AND action='CREATE' ORDER BY datetime(ts) ASC, id ASC LIMIT 1",
         (timeline_entity, entity_id),
     ).fetchone()
     if created_row:
         created_at = created_row[0]
 
-    updated_at = None
-    updated_row = c.execute(
-        'SELECT MAX(ts) FROM audit_log WHERE entity_type=? AND entity_id=?',
-        (timeline_entity, entity_id),
-    ).fetchone()
-    if updated_row:
-        updated_at = updated_row[0]
+    latest = timeline[0] if timeline else {}
+    updated_at = latest.get('timestamp')
 
     previous_version = None
     superseded_by = None
+    successor_ids = []
     lineage_note = ''
     if kind == 'Process':
         previous_version = entity.get('supersedes_process_id')
-        sup_row = c.execute('SELECT id FROM processes WHERE supersedes_process_id=? ORDER BY id DESC LIMIT 1', (entity_id,)).fetchone()
-        superseded_by = sup_row[0] if sup_row else None
+        children = c.execute(
+            'SELECT id, status FROM processes WHERE supersedes_process_id=? ORDER BY id DESC', (entity_id,)
+        ).fetchall()
+        successor_ids = [r[0] for r in children]
+        superseded_by = next((r[0] for r in children if r[1] in ('Published', 'Retired', 'Superseded')), None)
         if previous_version:
             lineage_note = f'Derived from Process #{previous_version}.'
     else:
         previous_version, next_rows = _lineage_for_asset(entity_id, timeline)
-        if next_rows:
-            superseded_by = next_rows[0].get('details')
+        successor_ids = [r['id'] for r in next_rows]
+        superseded_by = next((r['id'] for r in next_rows
+                              if r['status'] in ('Published', 'Retired', 'Superseded')), None)
         if previous_version:
             lineage_note = f'Derived from Asset #{previous_version}.'
 
@@ -355,8 +388,8 @@ def build_item_evidence(entity_type, entity_id, actor_id=None):
             'owner': _actor_display(entity.get('owner_actor_id')),
             'validator': _actor_display(entity.get('validator_actor_id')),
             'periodic_reviewer': _actor_display(entity.get('validator_actor_id')),
-            'created_by': _actor_display((timeline[-1] or {}).get('actor_id') if timeline else None),
-            'last_updated_by': _actor_display((timeline[0] or {}).get('actor_id') if timeline else None),
+            'created_by': (created_row[2] or _actor_display(created_row[1])) if created_row else '',
+            'last_updated_by': latest.get('actor_name') or _actor_display(latest.get('actor_id')),
         },
         'dates': {
             'created_at': created_at,
@@ -389,6 +422,7 @@ def build_item_evidence(entity_type, entity_id, actor_id=None):
         'version_lineage': {
             'previous_version': previous_version,
             'superseded_by': superseded_by,
+            'successor_ids': successor_ids,
             'derived_from': previous_version,
             'lineage_note': lineage_note,
         },
@@ -454,7 +488,7 @@ def build_queue_evidence_rows(queue_type, actor_id=None, limit=2000):
 
     rows = []
     for raw in _my_work_candidates(limit=limit):
-        kind = raw.get('entity_kind') if raw.get('entity_kind') in ('Process', 'ADR', 'KA') else 'Process'
+        kind = raw.get('entity_kind') or 'Process'
         entity = normalize_entity(kind, raw)
         can_view, _ = can_actor_view_entity(actor, entity)
         if not can_view:
@@ -470,7 +504,7 @@ def build_queue_evidence_rows(queue_type, actor_id=None, limit=2000):
             if ts:
                 try:
                     dt = datetime.strptime(ts, '%Y-%m-%d %H:%M:%S')
-                    age_days = (datetime.utcnow() - dt).days
+                    age_days = (utc_now() - dt).days
                 except Exception:
                     age_days = 0
             include = normalize_status(raw.get('status')) == 'Under Review' and age_days >= 14
@@ -510,13 +544,13 @@ def build_governance_compliance_snapshot(actor_id=None, stale_draft_days=30, und
 
     visible = []
     for raw in _my_work_candidates(limit=5000):
-        kind = raw.get('entity_kind') if raw.get('entity_kind') in ('Process', 'ADR', 'KA') else 'Process'
+        kind = raw.get('entity_kind') or 'Process'
         entity = normalize_entity(kind, raw)
         can_view, _ = can_actor_view_entity(actor, entity)
         if can_view:
             visible.append(raw)
 
-    today = datetime.utcnow()
+    today = utc_now()
     published = sum(1 for r in visible if normalize_status(r.get('status')) == 'Published')
     overdue = 0
     missing_validator = 0
@@ -613,7 +647,7 @@ def build_strategy_evidence(strategy_id):
         'roadmap_items': list_strategy_roadmap_items(strategy_id),
         'kpi_targets': list_strategy_kpi_targets(strategy_id),
         'review_log': list_strategy_review_log(strategy_id),
-        'generated_at': datetime.utcnow().isoformat(timespec='seconds'),
+        'generated_at': utc_now().isoformat(timespec='seconds'),
     }
 
 
@@ -671,7 +705,7 @@ def build_feedback_promotion_dossier(feedback_entry_id=None, promotion_id=None):
         linked_targets.append(target)
 
     return {
-        'generated_at': datetime.utcnow().isoformat(timespec='seconds'),
+        'generated_at': utc_now().isoformat(timespec='seconds'),
         'feedback': feedback,
         'status_snapshot': {
             'feedback_status': feedback.get('status'),
@@ -704,7 +738,7 @@ def build_unified_governance_snapshot(actor_id=None):
         """
     ).fetchall()
     return {
-        'generated_at': datetime.utcnow().isoformat(timespec='seconds'),
+        'generated_at': utc_now().isoformat(timespec='seconds'),
         'active_strategy': active_strategy,
         'governance_compliance': governance,
         'sharing_culture': sharing_metrics,

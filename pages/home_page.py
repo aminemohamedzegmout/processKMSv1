@@ -1,3 +1,4 @@
+from data.clock import utc_now
 import json
 from tkinter import ttk
 import tkinter as tk
@@ -512,7 +513,7 @@ class HomePage:
                 })
 
         if actor_id is not None and role in ('Editor', 'Admin'):
-            cutoff = (datetime.utcnow() - timedelta(days=30)).isoformat(timespec='seconds')
+            cutoff = (utc_now() - timedelta(days=30)).isoformat(timespec='seconds')
             stale_count = c.execute(
                 """
                 SELECT COUNT(*) FROM knowledge_assets
@@ -1379,7 +1380,7 @@ class HomePage:
         return self._format_relative_time_dt(ts)
 
     def _format_relative_time_dt(self, ts):
-        now = datetime.utcnow()
+        now = utc_now()
         delta = now - ts
         seconds = delta.total_seconds()
         if seconds < 60:

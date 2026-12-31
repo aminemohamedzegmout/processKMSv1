@@ -1,7 +1,8 @@
 """Search repository with concrete query/telemetry ownership."""
 
-from datetime import datetime
+from data.clock import utc_now
 
+from data.search_terms import like_term, match_term
 from database import _fts_table_exists, get_connection, normalize_status
 
 
@@ -12,7 +13,7 @@ def search_processes(query_text, limit=100):
         return []
 
     c = get_connection().cursor()
-    like_query = f'%{query}%'
+    like_query = like_term(query)
     if _fts_table_exists('process_search_fts'):
         rows = c.execute(
             '''
@@ -29,13 +30,13 @@ def search_processes(query_text, limit=100):
                       FROM process_search_fts
                      WHERE process_search_fts MATCH ?
                  )
-               OR p.name LIKE ?
-               OR p.description LIKE ?
-               OR t.label LIKE ?
+               OR p.name LIKE ? ESCAPE '!'
+               OR p.description LIKE ? ESCAPE '!'
+               OR t.label LIKE ? ESCAPE '!'
             ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
             LIMIT ?
             ''',
-            (query, like_query, like_query, like_query, int(limit)),
+            (match_term(query), like_query, like_query, like_query, int(limit)),
         ).fetchall()
     else:
         rows = c.execute(
@@ -48,9 +49,9 @@ def search_processes(query_text, limit=100):
                 COALESCE(p.classification, 'Internal') AS classification
             FROM processes p
             LEFT JOIN tasks t ON t.process_id = p.id
-            WHERE p.name LIKE ?
-               OR p.description LIKE ?
-               OR t.label LIKE ?
+            WHERE p.name LIKE ? ESCAPE '!'
+               OR p.description LIKE ? ESCAPE '!'
+               OR t.label LIKE ? ESCAPE '!'
             ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
             LIMIT ?
             ''',
@@ -76,7 +77,7 @@ def insert_search_feedback(actor_id, query, solved, process_id=None, notes=''):
         INSERT INTO search_feedback(ts, actor_id, query, solved, process_id, notes)
         VALUES(?,?,?,?,?,?)
         ''',
-        (datetime.utcnow().isoformat(timespec='seconds'), actor_id, query, int(bool(solved)), process_id, notes or None),
+        (utc_now().isoformat(timespec='seconds'), actor_id, query, int(bool(solved)), process_id, notes or None),
     )
     get_connection().commit()
 
@@ -89,7 +90,7 @@ def insert_retrieval_metric(actor_id, query, seconds, process_id, asset_type='pr
         VALUES(?,?,?,?,?,?,?)
         ''',
         (
-            datetime.utcnow().isoformat(timespec='seconds'),
+            utc_now().isoformat(timespec='seconds'),
             actor_id,
             query,
             float(seconds) if seconds is not None else None,

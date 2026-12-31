@@ -11,6 +11,33 @@ SUPPORTED_LANGUAGES = ('en', 'fr')
 TRANSLATIONS: Dict[str, Dict[str, str]] = {
     'en': {
         'app.title': 'ProcessKMS',
+        'auth.signin': 'Sign in',
+        'auth.password': 'Passwords',
+        'auth.logout': 'Sign out',
+        'auth.enter': 'Enter the password for {name}.',
+        'auth.denied': 'Sign-in failed. After five failed attempts wait one minute. Ask an administrator if this account has no password.',
+        'auth.new': 'Set a password for {name} with at least {length} characters.',
+        'auth.confirm': 'Enter the password again.',
+        'auth.mismatch': 'The two entries do not match.',
+        'auth.no_admin': 'No administrator is available. Contact the workstation administrator.',
+        'auth.length': 'Use at least {length} characters.',
+        'auth.saved': 'Password saved for {name}.',
+        'auth.duplicate': 'This name is in use. Select the existing account to edit it.',
+        'auth.protect': 'You cannot remove or demote your active administrator account.',
+        'access.mask.process': '[Access denied] Process #{id}',
+        'access.mask.asset': '[Access denied] Asset #{id}',
+        'model.ka.dialog.successor_exists': 'This asset already has a successor. Open that version to continue.',
+        'model.ka.dialog.version_conflict': 'This version cannot be published because its predecessor is no longer current.',
+        'model.ka.dialog.linked_impact': 'Resolve the linked impact review before deleting this asset.',
+        'governance.option.process': 'Process',
+        'governance.option.all': 'All',
+        'governance.option.internal': 'Internal',
+        'governance.option.confidential': 'Confidential',
+        'governance.option.restricted': 'Restricted',
+        'governance.option.this_week': 'This week',
+        'governance.option.next_30_days': 'Next 30 days',
+        'governance.option.this_month': 'This month',
+        'governance.option.custom': 'Custom',
         'topbar.acting_as': 'Acting as:',
         'topbar.role': 'Role',
         'topbar.role_only_fmt': 'Role: {role}',
@@ -387,7 +414,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.health.healthy': 'Healthy',
         'knowledge_audit.audit.health.attention': 'Needs attention',
         'knowledge_audit.audit.health.critical': 'Action required',
-        'knowledge_audit.audit.recommendations.empty': 'No recommendations — your knowledge audit is in good shape.',
+        'knowledge_audit.audit.recommendations.empty': 'No recommended actions for this selection.',
         'model.intro.title': 'Content Workshop',
         'model.intro.subtitle': 'Create and manage processes, knowledge assets, and use guided wizards for structured capture.',
         'model.processes.page_title': 'Processes',
@@ -1405,7 +1432,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'user_guide.v2.glossary.term.knowledge_audit.name': 'Knowledge Audit',
         'user_guide.v2.glossary.term.knowledge_audit.def': 'The diagnostic engine that assesses the health of the knowledge system across multiple dimensions (Coverage / Reviews / Dependencies / Search / Governance).',
         'user_guide.v2.glossary.term.knowledge_health_score.name': 'Knowledge Health Score',
-        'user_guide.v2.glossary.term.knowledge_health_score.def': 'The 0-100% aggregate of the five audit dimensions. Color-coded: green ≥80% / amber 60-79% / red <60%.',
+        'user_guide.v2.glossary.term.knowledge_health_score.def': 'A heuristic score of 0 to 100 points. It deducts 5 per process with a coverage gap, 5 per overdue item and 3 per governance finding.',
         'user_guide.v2.glossary.term.coverage_gap.name': 'Coverage Gap',
         'user_guide.v2.glossary.term.coverage_gap.def': 'A process lacking a Knowledge Article or Decision Record. Indicates documentation debt.',
         'user_guide.v2.glossary.term.dependency_risk.name': 'Dependency Risk',
@@ -1820,9 +1847,36 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.process.dialog.review_title': 'Review',
         'model.process.dialog.review_timestamp_updated': 'Review timestamp updated.',
         'model.process.dialog.workflow_title': 'Workflow',
-        'model.process.dialog.retire_disabled': 'Retire is disabled during stabilization pass.',
+        'impact.title': 'Procedure impact reviews',
+        'impact.button': 'Impact reviews ({count})',
+        'impact.hint': 'Review each asset affected by a procedure revision or retirement. Keep a historical link with a reason, or request a revision and verify it after checking the new content. This decision does not edit or republish the asset.',
+        'impact.asset': 'Knowledge asset',
+        'impact.source': 'Original procedure',
+        'impact.target': 'Replacement',
+        'impact.created': 'Opened',
+        'impact.state': 'Status',
+        'impact.pending': 'Pending',
+        'impact.revise': 'Revision required',
+        'impact.reviewed': 'Reviewed',
+        'impact.keep': 'Keep historical link',
+        'impact.done': 'Revision verified',
+        'impact.history': 'Include completed reviews',
+        'impact.open': 'Open asset',
+        'impact.reason': 'Reason or verification evidence (required)',
+        'impact.empty': 'No impact reviews available.',
+        'impact.required': 'Enter a reason or the evidence you verified.',
+        'impact.unavailable': 'This review is no longer available. Check your assignment and refresh.',
+        'impact.close': 'Close',
+        'process.v2.lifecycle.superseded': 'Superseded',
+        'process.v2.filter.option.superseded': 'Superseded only',
+        'model.process.dialog.confirm_retire': 'Retire this process? Existing links will be preserved. Active assets linked to the current version will be flagged for review.',
+        'model.process.dialog.retire_denied': 'Only an administrator may retire a published or superseded procedure.',
+        'model.process.dialog.referenced': 'This draft is still linked to other records. Review those links before deleting the draft.',
+        'model.process.dialog.pending': 'Complete or discard the pending revision first.',
+        'model.process.dialog.refresh': 'This procedure or your permissions have changed. Refresh and try again.',
+        'model.process.dialog.delete_denied': 'Only the owning editor or an administrator may delete this draft.',
         'model.process.dialog.restricted_request_access': 'Restricted. Request access from Admin. {reason}',
-        'model.process.dialog.delete_only_draft': 'Delete allowed only for Draft. Use Retire for Published/Review.',
+        'model.process.dialog.delete_only_draft': 'Only drafts can be deleted. An administrator can retire a published or superseded process.',
         'model.process.dialog.confirm_delete_process': 'Delete process?',
         'model.process.dialog.delete_failed_title': 'Delete failed',
         'model.process.dialog.delete_failed_msg': 'Unable to delete Draft process #{id}: {error}',
@@ -1877,7 +1931,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.process.menu.edit_task': 'Edit Task',
         'model.process.menu.delete_task': 'Delete Task',
         'model.process.tooltip.save': 'Save draft changes',
-        'model.process.tooltip.delete': 'Delete draft process (Admin only)',
+        'model.process.tooltip.delete': 'Delete an unreferenced draft (owning editor or administrator)',
         'model.process.tooltip.discard': 'Discard empty untitled draft',
         'model.process.tooltip.add_task': 'Add task',
         'model.process.tooltip.edit_task': 'Edit selected task',
@@ -2086,8 +2140,56 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'governance.table.due_date': 'Due Date',
         'knowledge_audit.card.coverage.title': 'Coverage Gaps',
         'knowledge_audit.card.coverage.subtitle': 'Missing KA/ADR links',
-        'knowledge_audit.card.review.title': 'Overdue Reviews',
-        'knowledge_audit.card.review.subtitle': 'Freshness and review ownership risk',
+        'knowledge_audit.audit.reco.coverage_one': 'Complete the missing published links for {count} process.',
+        'knowledge_audit.audit.reco.overdue_one': 'Review {count} overdue published item and set its next review date.',
+        'knowledge_audit.audit.reco.missing_schedule': 'Set the missing review dates for {count} published items.',
+        'knowledge_audit.audit.reco.missing_schedule_one': 'Set the missing review date for {count} published item.',
+        'knowledge_audit.audit.reco.missing_validator_one': 'Assign a validator to {count} published item.',
+        'knowledge_audit.audit.reco.dependency_one': 'Review the workload of {count} actor with concentrated responsibilities.',
+        'knowledge_audit.audit.reco.unsolved_one': 'Create an article to address {count} recurring unanswered query.',
+        'knowledge_audit.audit.reco.low_help_one': 'Improve {count} article with poor feedback.',
+        'knowledge_audit.audit.reco.slow_topics_one': 'Investigate slow retrieval for {count} frequent query.',
+        'knowledge_audit.card.review.detail': 'Overdue {overdue} · Missing date {dates} · Missing validator {validators}',
+        'knowledge_audit.audit.health.unavailable': 'No score available. The selection contains no published process.',
+        'knowledge_audit.audit.health.details': '{day} · H = max(0, 100 − 5C − 5O − 3G)\nC (coverage gaps) = {c} · O (overdue) = {o} · G (governance) = {g}\nHeuristic points. See the help for limits and exclusions.',
+        'knowledge_audit.filters.all': 'All',
+        'knowledge_audit.filters.global': 'Global',
+        'knowledge_audit.column.pid': 'PID',
+        'knowledge_audit.column.process': 'Process',
+        'knowledge_audit.column.department': 'Department',
+        'knowledge_audit.column.has_ka': 'Published article',
+        'knowledge_audit.column.has_adr': 'Published decision',
+        'knowledge_audit.column.status': 'Status',
+        'knowledge_audit.column.type': 'Type',
+        'knowledge_audit.column.id': 'ID',
+        'knowledge_audit.column.title': 'Title',
+        'knowledge_audit.column.owner': 'Owner',
+        'knowledge_audit.column.validator': 'Validator',
+        'knowledge_audit.column.next_review': 'Next Review Date',
+        'knowledge_audit.column.gap': 'Gap Type',
+        'knowledge_audit.column.actor': 'Actor',
+        'knowledge_audit.column.process_count': 'Process Count',
+        'knowledge_audit.column.task_count': 'Task Count',
+        'knowledge_audit.column.in': 'Handoffs In',
+        'knowledge_audit.column.out': 'Handoffs Out',
+        'knowledge_audit.column.risk': 'Risk Note',
+        'knowledge_audit.column.query': 'Query',
+        'knowledge_audit.column.count': 'Search Count',
+        'knowledge_audit.column.success': 'Success Rate',
+        'knowledge_audit.column.matches': 'Matching Assets',
+        'knowledge_audit.column.signal': 'Gap Signal',
+        'knowledge_audit.column.age': 'Age',
+        'knowledge_audit.column.assigned': 'Assigned To',
+        'knowledge_audit.column.feedback_id': 'Feedback ID',
+        'knowledge_audit.column.category': 'Category',
+        'knowledge_audit.column.promotion_status': 'Promotion Status',
+        'knowledge_audit.column.disposition': 'Audit Disposition',
+        'knowledge_audit.column.assigned_to': 'Owner',
+        'knowledge_audit.column.rationale': 'Rationale',
+        'knowledge_audit.column.created': 'Created',
+        'knowledge_audit.column.updated': 'Updated',
+        'knowledge_audit.card.review.title': 'Review gaps',
+        'knowledge_audit.card.review.subtitle': 'Overdue reviews, missing dates or validators',
         'knowledge_audit.card.dependency.title': 'Dependency Risks',
         'knowledge_audit.card.dependency.subtitle': 'Actor concentration and bottlenecks',
         'knowledge_audit.card.search.title': 'Search-Supply Gaps',
@@ -2106,9 +2208,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'search.table.status': 'Status',
         'search.table.version': 'Version',
         'search.table.classification': 'Classification',
-        'search.restricted.process': '[Restricted] process #{id}',
-        'search.restricted.asset': '[Restricted] Asset #{id}',
-        'search.restricted.status': 'Restricted',
+        'search.restricted.process': '[Access denied] process #{id}',
+        'search.restricted.asset': '[Access denied] Asset #{id}',
+        'search.restricted.status': 'Access denied',
         'search.common.none': '—',
         'strategy.field.title': 'Title',
         'strategy.field.summary': 'Summary',
@@ -3374,7 +3476,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.governance_gap.stale_draft': 'Stale draft (>30d)',
         'knowledge_audit.audit.governance_gap.stuck_review': 'Stuck under review (>14d)',
         'knowledge_audit.audit.governance_gap.missing_effective_date': 'Published missing effective date',
-        'knowledge_audit.audit.governance_gap.orphan_metadata': 'Orphaned owner/validator metadata',
+        'knowledge_audit.audit.governance_gap.orphan_metadata': 'Owner or validator missing or unknown',
         'knowledge_audit.audit.governance_gap.invalid_link': 'Invalid linked process reference',
         'knowledge_audit.audit.governance_gap.repeat_changes': 'Repeated request-changes cycle ({cnt}x)',
         'knowledge_audit.audit.item_type.process': 'Process',
@@ -3395,11 +3497,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.reco.coverage': 'Create Knowledge Article/Decision Record links for {count} published processes with partial/missing coverage.',
         'knowledge_audit.audit.reco.overdue': 'Review {count} overdue published items and update their next review dates.',
         'knowledge_audit.audit.reco.missing_validator': 'Assign validators to {count} items missing review ownership.',
-        'knowledge_audit.audit.reco.dependency': 'Diversify assignments for {count} dependency-risk actors/process zones.',
+        'knowledge_audit.audit.reco.dependency': 'Review the workload of {count} actors with concentrated responsibilities.',
         'knowledge_audit.audit.reco.unsolved': 'Create Knowledge Article for {count} repeated unsolved/unserved search topics.',
         'knowledge_audit.audit.reco.low_help': 'Improve or refactor {count} low-helpfulness Knowledge Articles based on feedback.',
-        'knowledge_audit.audit.reco.slow_topics': 'Investigate {count} slow-retrieval topics with high search demand.',
-        'knowledge_audit.audit.reco.governance': 'Clean governance integrity issues: {stale} stale drafts, {stuck} stuck reviews, {meta} metadata gaps.',
+        'knowledge_audit.audit.reco.slow_topics': 'Investigate slow retrieval for {count} frequent queries.',
+        'knowledge_audit.audit.reco.governance': 'Check governance. Stale drafts ({stale}), stalled reviews ({stuck}), other gaps ({meta}).',
         'knowledge_audit.audit.reco_action.process_form': 'Open Model → Process Form',
         'knowledge_audit.audit.reco_action.review_calendar': 'Open Governance → Review Calendar',
         'knowledge_audit.audit.reco_action.validation_queue': 'Open Governance → Validation Queue',
@@ -3456,13 +3558,13 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
             'The Audit Inputs tab is the main analytical workspace of the Knowledge Audit. '
             "Everything below is computed from the data already in the system; you don't enter audit data directly here — you analyze it.\n\n"
             'What the tab contains:\n'
-            '- Knowledge Health Score — A 0–100% aggregate of all five audit dimensions. Color: green (≥80%), amber (60–79%), red (<60%).\n'
+            '- Knowledge Health Score — A heuristic score using coverage gaps, overdue items and governance findings.\n'
             '- Audit Filters — Scope the analysis to Global / a specific Institution / Department / Type / Status.\n'
             '- Knowledge Audit Summary — Five metric cards, one per audit dimension, showing the count of issues found.\n'
             '- Coverage & Gaps — Lists processes that lack a Knowledge Article or Decision Record.\n'
             '- Dependency Risk — Identifies actors who concentrate too many process roles or handoffs (single-point-of-failure candidates).\n'
             '- Search & Retrieval — Pairs user queries with their success rate and the number of matching assets, surfacing gap signals.\n'
-            '- Governance & Quality — Lists Review Gaps (items past their next review date) and Governance Gaps (items with metadata or workflow issues).\n'
+            '- Governance & Quality — Lists Review Gaps (overdue items, missing dates or validators) and Governance Gaps (items with metadata or workflow issues).\n'
             '- Promoted Feedback Inputs — Feedback items that have been promoted to audit-level disposition, with rationale.\n'
             '- Recommendations — Algorithmically-generated next-action banners with severity tags and direct navigation links.\n\n'
             'How to read this tab:\n'
@@ -3526,35 +3628,30 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         ),
         'knowledge_audit.v2.help.health_score.title': 'About the Knowledge Health Score',
         'knowledge_audit.v2.help.health_score.body': (
-            'The Knowledge Health Score is a 0–100% aggregate of the five audit dimensions:\n\n'
-            '- Coverage (weight 25%) — Percentage of processes with both a Knowledge Article and a Decision Record\n'
-            '- Reviews (weight 20%) — Percentage of published items that are NOT overdue for periodic review\n'
-            '- Dependencies (weight 20%) — Percentage of actors below the single-point-of-failure threshold\n'
-            '- Search (weight 15%) — Average success rate of recent search queries\n'
-            '- Governance (weight 20%) — Percentage of items without metadata or workflow integrity issues\n\n'
-            'Color thresholds:\n'
-            '- Green (≥80%) — Healthy\n'
-            '- Amber (60–79%) — Needs work\n'
-            '- Red (<60%) — Critical\n\n'
-            'The score is computed live whenever you change Audit Filters. It is NOT a benchmark against other organizations; '
-            "it is your organization's current state against its own ideal."
+            'H = max(0, 100 − 5C − 5O − 3G) points.\n'
+            'C counts published processes missing a published article or decision record. Each process counts once.\n'
+            'O counts published items whose next review date is before the reference day.\n'
+            'G counts governance findings, including incomplete metadata, invalid links, ageing drafts and reviews, and repeated returns still open. A record may have several findings.\n'
+            '\n'
+            'Five points give immediate coverage and overdue issues greater priority than other governance findings (three points). These fixed weights are uncalibrated. Counts depend on the number of records and the filters. Avoid comparisons across organisations or claims of maturity.\n'
+            '\n'
+            'Review gaps include missing dates and validators. Only overdue reviews count towards O. A missing validator also triggers a metadata finding in G. Dependencies, search findings and missing dates contribute no direct penalty.\n'
+            '\n'
+            'Green starts at 80 points and amber at 60. Below 60 is red. Without a published process the score is unavailable.'
         ),
         'knowledge_audit.v2.help.filters.title': 'About Audit Filters',
         'knowledge_audit.v2.help.filters.body': (
-            'Filters scope the entire Audit Inputs analysis. Changing a filter recomputes the Health Score, all summary metrics, '
-            'and all drill-down tables on this tab.\n\n'
-            '- Scope — Global (whole organization) / Institution / Department. Sets the breadth.\n'
-            '- Institution — Specific institution to analyze (when Scope = Institution).\n'
-            '- Department — Specific department (when Scope = Department).\n'
-            '- Type — Filter to specific knowledge asset types (KA / ADR / SOP / etc.) or processes only.\n'
-            '- Status — Filter to specific lifecycle states (Draft / Under Review / Published / Archived).\n\n'
-            'Tip: Run a Global audit first to see overall health, then drill down to the worst-performing institution or department.'
+            'Choose Global, Institution or Department and then narrow the selection by type or status.\n'
+            '\n'
+            'An asset belongs to a department or institution through its linked process. Unlinked assets appear in the global scope. Process-only coverage checks still inspect supporting published items. Asset-only views show individual findings without a process score.\n'
+            '\n'
+            'Only records visible to the active actor are included. Search and feedback data without an attributable record appear only for an administrator in the unfiltered global view.'
         ),
         'knowledge_audit.v2.help.summary_cards.title': 'About the Audit Summary Cards',
         'knowledge_audit.v2.help.summary_cards.body': (
             "The five summary cards each surface one audit dimension's issue count.\n\n"
             '- Coverage Gaps — Processes missing a Knowledge Article or Decision Record. Indicates documentation debt.\n'
-            '- Overdue Reviews — Published items past their Next Review Date. Indicates governance debt.\n'
+            '- Review gaps — Overdue items, missing dates and missing validators. Due soon is advisory.\n'
             '- Dependency Risks — Actors with too many process roles or handoffs (single-point-of-failure candidates). Indicates resilience risk.\n'
             '- Search-Supply Gaps — User search queries with low success rate or no matching assets. Indicates retrievability or content gaps.\n'
             '- Governance Integrity — Items with metadata, workflow, or naming issues. Indicates quality discipline gaps.\n\n'
@@ -3568,7 +3665,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
             '- Process — Process name\n'
             '- Department — Owning department\n'
             '- Has Knowledge Article — Whether the process has at least one published KA\n'
-            '- Has Decision Record — Whether the process has at least one ADR documenting key decisions\n'
+            '- Has Decision Record — Whether the process has at least one published ADR\n'
             '- Coverage Status — Computed status based on the above\n\n'
             'Action buttons:\n'
             '- Open Process — Navigate to the Processes page with this process pre-selected\n'
@@ -4371,8 +4468,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'my_work.reason.summary_informational': 'Summary row is informational.',
         'my_work.reason.action_unavailable': 'Action unavailable.',
         'my_work.reason.select_item': 'Select an item to continue.',
-        'my_work.restricted.process_prefix_fmt': '[Restricted] process #{id}',
-        'my_work.restricted.asset_prefix_fmt': '[Restricted] asset #{id}',
+        'my_work.restricted.process_prefix_fmt': '[Access denied] process #{id}',
+        'my_work.restricted.asset_prefix_fmt': '[Access denied] asset #{id}',
         'my_work.type.process': 'Process',
         'my_work.type.adr': 'Decision Record',
         'my_work.type.ka': 'Knowledge Article',
@@ -4497,7 +4594,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'process.v2.explain.editable.cannot_published': 'Cannot edit because the process is Published. Click Create New Version to start a draft.',
         'process.v2.explain.editable.cannot_retired': 'Cannot edit because the process has been Retired.',
         'process.v2.explain.editable.cannot_role': 'Cannot edit because your current role does not allow it.',
-        'process.v2.explain.editable.cannot_view': 'Cannot edit because the process is Restricted. Request access to view its content.',
+        'process.v2.explain.editable.cannot_view': 'You do not have permission to edit this process. Request access to view its content.',
         'process.v2.explain.editable.ok': 'You can edit this process.',
         'process.v2.explain.publish.cannot_status': 'Cannot publish because the validator has not yet approved it.',
         'process.v2.explain.publish.cannot_role': 'Cannot publish because your role is not Reviewer or Admin.',
@@ -4505,8 +4602,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'process.v2.explain.publish.ok': 'This process is ready to be published.',
         # Process v2 — Restricted item (PART 10)
         'process.v2.restricted.title': 'Access Required',
-        'process.v2.restricted.body': 'This is a Restricted process. You need to be a member of the {group} access group to view its content.',
-        'process.v2.restricted.body_no_group': 'This is a Restricted process. Request access from your administrator to view its content.',
+        'process.v2.restricted.body': 'You need to be a member of the {group} access group to view its content.',
+        'process.v2.restricted.body_no_group': 'Request access from your administrator to view its content.',
         'process.v2.restricted.request_button': 'Request Access',
         # Process v2 — Action button group labels (PART 9)
         'process.v2.actions.editor_label': 'Editor actions',
@@ -4650,8 +4747,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_assets.v2.advanced_filters.with_count': '{chev} Advanced filters ({n})',
         # Restricted-overlay (PART 10)
         'knowledge_assets.v2.restricted.title': 'Access Required',
-        'knowledge_assets.v2.restricted.body': 'This asset is Restricted. Members of the {group} access group can view its content.',
-        'knowledge_assets.v2.restricted.body_no_group': 'This asset is Restricted. Request access from your administrator to view its content.',
+        'knowledge_assets.v2.restricted.body': 'Members of the {group} access group can view its content.',
+        'knowledge_assets.v2.restricted.body_no_group': 'Request access from your administrator to view its content.',
         'knowledge_assets.v2.restricted.request_button': 'Request Access',
         # Linked-process indicator (PART 11)
         'knowledge_assets.v2.linked_process.row': '🔗 P{id}',
@@ -5853,6 +5950,33 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     'fr': {
         'app.title': 'ProcessKMS',
+        'auth.signin': 'Connexion',
+        'auth.password': 'Mots de passe',
+        'auth.logout': 'Déconnexion',
+        'auth.enter': 'Saisissez le mot de passe de {name}.',
+        'auth.denied': 'Échec de la connexion. Après cinq échecs, attendez une minute. Si ce compte n’a pas de mot de passe, contactez un administrateur.',
+        'auth.new': 'Créez un mot de passe d’au moins {length} caractères pour {name}.',
+        'auth.confirm': 'Confirmez le mot de passe.',
+        'auth.mismatch': 'Les deux saisies ne correspondent pas.',
+        'auth.no_admin': 'Aucun administrateur disponible. Contactez le responsable du poste.',
+        'auth.length': 'Utilisez au moins {length} caractères.',
+        'auth.saved': 'Mot de passe enregistré pour {name}.',
+        'auth.duplicate': 'Ce nom est déjà utilisé. Sélectionnez le compte existant pour le modifier.',
+        'auth.protect': 'Vous ne pouvez pas supprimer ou rétrograder votre compte administrateur actif.',
+        'access.mask.process': '[Accès refusé] Processus n° {id}',
+        'access.mask.asset': '[Accès refusé] Fiche n° {id}',
+        'model.ka.dialog.successor_exists': 'Cette fiche a déjà une version suivante. Ouvrez cette version pour continuer.',
+        'model.ka.dialog.version_conflict': 'La publication est impossible car la version précédente n’est plus en vigueur.',
+        'model.ka.dialog.linked_impact': 'Terminez l’analyse d’impact associée avant de supprimer cette fiche.',
+        'governance.option.process': 'Processus',
+        'governance.option.all': 'Tous',
+        'governance.option.internal': 'Interne',
+        'governance.option.confidential': 'Confidentiel',
+        'governance.option.restricted': 'Restreint',
+        'governance.option.this_week': 'Cette semaine',
+        'governance.option.next_30_days': '30 prochains jours',
+        'governance.option.this_month': 'Ce mois',
+        'governance.option.custom': 'Personnalisé',
         'topbar.acting_as': 'Utilisateur actif :',
         'topbar.role': 'Rôle',
         'topbar.role_only_fmt': 'Rôle : {role}',
@@ -6229,7 +6353,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.health.healthy': 'Sain',
         'knowledge_audit.audit.health.attention': 'Attention requise',
         'knowledge_audit.audit.health.critical': 'Action requise',
-        'knowledge_audit.audit.recommendations.empty': 'Aucune recommandation — votre audit des connaissances est en bon état.',
+        'knowledge_audit.audit.recommendations.empty': 'Aucune action recommandée pour cette sélection.',
         'model.intro.title': 'Atelier de contenu',
         'model.intro.subtitle': 'Créez et gérez les processus, les actifs de connaissance et utilisez les assistants guidés pour une capture structurée.',
         'model.processes.page_title': 'Processus',
@@ -7255,7 +7379,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'user_guide.v2.glossary.term.knowledge_audit.name': 'Audit des connaissances',
         'user_guide.v2.glossary.term.knowledge_audit.def': "Le moteur de diagnostic qui évalue la santé du système de connaissances selon plusieurs dimensions (Couverture / Revues / Dépendances / Recherche / Gouvernance).",
         'user_guide.v2.glossary.term.knowledge_health_score.name': 'Score de santé des connaissances',
-        'user_guide.v2.glossary.term.knowledge_health_score.def': "L'agrégat de 0 à 100 % des cinq dimensions d'audit. Code couleur : vert ≥ 80 % / orange 60-79 % / rouge < 60 %.",
+        'user_guide.v2.glossary.term.knowledge_health_score.def': 'Score heuristique de 0 à 100 points. Pénalités de 5 par processus insuffisamment couvert, 5 par retard et 3 par anomalie de gouvernance.',
         'user_guide.v2.glossary.term.coverage_gap.name': 'Écart de couverture',
         'user_guide.v2.glossary.term.coverage_gap.def': "Un processus dépourvu d'Article de connaissance ou de Fiche de décision. Indique une dette documentaire.",
         'user_guide.v2.glossary.term.dependency_risk.name': 'Risque de dépendance',
@@ -7675,9 +7799,36 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.process.dialog.review_title': 'Revue',
         'model.process.dialog.review_timestamp_updated': 'Horodatage de revue mis à jour.',
         'model.process.dialog.workflow_title': 'Workflow',
-        'model.process.dialog.retire_disabled': 'La mise en retrait est désactivée pendant la phase de stabilisation.',
+        'impact.title': 'Analyse des impacts',
+        'impact.button': 'Analyses d’impact ({count})',
+        'impact.hint': 'Examinez chaque fiche concernée par une révision ou un retrait. Justifiez le maintien du lien historique ou demandez une révision et vérifiez ensuite le nouveau contenu. Cette décision ne modifie pas la fiche et ne la republie pas.',
+        'impact.asset': 'Fiche de connaissance',
+        'impact.source': 'Procédure initiale',
+        'impact.target': 'Remplacement',
+        'impact.created': 'Ouverture',
+        'impact.state': 'Statut',
+        'impact.pending': 'En attente',
+        'impact.revise': 'Révision requise',
+        'impact.reviewed': 'Examinée',
+        'impact.keep': 'Conserver le lien historique',
+        'impact.done': 'Révision vérifiée',
+        'impact.history': 'Inclure les analyses terminées',
+        'impact.open': 'Ouvrir la fiche',
+        'impact.reason': 'Motif ou preuve de vérification (obligatoire)',
+        'impact.empty': 'Aucune analyse d’impact disponible.',
+        'impact.required': 'Indiquez le motif ou les éléments vérifiés.',
+        'impact.unavailable': 'Cette analyse n’est plus disponible. Vérifiez votre affectation et actualisez.',
+        'impact.close': 'Fermer',
+        'process.v2.lifecycle.superseded': 'Remplacé',
+        'process.v2.filter.option.superseded': 'Remplacés uniquement',
+        'model.process.dialog.confirm_retire': 'Retirer ce processus ? Les liens existants seront conservés. Les fiches actives liées à la version en vigueur seront signalées pour examen.',
+        'model.process.dialog.retire_denied': 'Seul un administrateur peut retirer une procédure publiée ou remplacée.',
+        'model.process.dialog.referenced': 'Ce brouillon est encore lié à d’autres enregistrements. Examinez ces liens avant sa suppression.',
+        'model.process.dialog.pending': 'Terminez ou abandonnez d’abord la révision en cours.',
+        'model.process.dialog.refresh': 'Cette procédure ou vos droits ont changé. Actualisez et réessayez.',
+        'model.process.dialog.delete_denied': 'Seuls le rédacteur responsable ou un administrateur peuvent supprimer ce brouillon.',
         'model.process.dialog.restricted_request_access': 'Accès restreint. Demandez l’accès à l’administrateur. {reason}',
-        'model.process.dialog.delete_only_draft': 'Suppression autorisée uniquement pour Brouillon. Utilisez Retirer pour Publié/En validation.',
+        'model.process.dialog.delete_only_draft': 'Seuls les brouillons peuvent être supprimés. Un administrateur peut retirer un processus publié ou remplacé.',
         'model.process.dialog.confirm_delete_process': 'Supprimer le processus ?',
         'model.process.dialog.delete_failed_title': 'Échec de suppression',
         'model.process.dialog.delete_failed_msg': 'Impossible de supprimer le processus brouillon #{id} : {error}',
@@ -7732,7 +7883,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.process.menu.edit_task': 'Modifier la tâche',
         'model.process.menu.delete_task': 'Supprimer la tâche',
         'model.process.tooltip.save': 'Enregistrer les modifications du brouillon',
-        'model.process.tooltip.delete': 'Supprimer le brouillon (administrateur uniquement)',
+        'model.process.tooltip.delete': 'Supprimer le brouillon sans liens (rédacteur responsable ou administrateur)',
         'model.process.tooltip.discard': 'Ignorer le brouillon vide sans titre',
         'model.process.tooltip.add_task': 'Ajouter une tâche',
         'model.process.tooltip.edit_task': 'Modifier la tâche sélectionnée',
@@ -7941,8 +8092,56 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'governance.table.due_date': 'Date d’échéance',
         'knowledge_audit.card.coverage.title': 'Lacunes de couverture',
         'knowledge_audit.card.coverage.subtitle': 'Liens KA/ADR manquants',
-        'knowledge_audit.card.review.title': 'Revues en retard',
-        'knowledge_audit.card.review.subtitle': 'Risque de fraîcheur et de responsabilité de revue',
+        'knowledge_audit.audit.reco.coverage_one': 'Compléter les liens publiés manquants pour {count} processus.',
+        'knowledge_audit.audit.reco.overdue_one': 'Revoir {count} élément publié en retard et fixer sa prochaine échéance.',
+        'knowledge_audit.audit.reco.missing_schedule': 'Fixer les dates de revue manquantes pour {count} éléments publiés.',
+        'knowledge_audit.audit.reco.missing_schedule_one': 'Fixer la date de revue manquante pour {count} élément publié.',
+        'knowledge_audit.audit.reco.missing_validator_one': 'Désigner un validateur pour {count} élément publié.',
+        'knowledge_audit.audit.reco.dependency_one': 'Réexaminer la charge de {count} acteur aux responsabilités concentrées.',
+        'knowledge_audit.audit.reco.unsolved_one': 'Créer un article pour répondre à {count} requête récurrente non résolue.',
+        'knowledge_audit.audit.reco.low_help_one': 'Améliorer {count} article jugé peu utile.',
+        'knowledge_audit.audit.reco.slow_topics_one': 'Analyser la lenteur de recherche pour {count} requête fréquente.',
+        'knowledge_audit.card.review.detail': 'Retards {overdue} · Sans date {dates} · Sans validateur {validators}',
+        'knowledge_audit.audit.health.unavailable': 'Score indisponible. La sélection ne contient aucun processus publié.',
+        'knowledge_audit.audit.health.details': '{day} · H = max(0, 100 − 5C − 5O − 3G)\nC (couverture) = {c} · O (retards) = {o} · G (gouvernance) = {g}\nScore heuristique. Les limites et exclusions figurent dans l’aide.',
+        'knowledge_audit.filters.all': 'Tous',
+        'knowledge_audit.filters.global': 'Global',
+        'knowledge_audit.column.pid': 'ID du processus',
+        'knowledge_audit.column.process': 'Processus',
+        'knowledge_audit.column.department': 'Département',
+        'knowledge_audit.column.has_ka': 'Article publié',
+        'knowledge_audit.column.has_adr': 'Décision publiée',
+        'knowledge_audit.column.status': 'Statut',
+        'knowledge_audit.column.type': 'Type',
+        'knowledge_audit.column.id': 'ID',
+        'knowledge_audit.column.title': 'Titre',
+        'knowledge_audit.column.owner': 'Propriétaire',
+        'knowledge_audit.column.validator': 'Validateur',
+        'knowledge_audit.column.next_review': 'Prochaine revue',
+        'knowledge_audit.column.gap': 'Type de lacune',
+        'knowledge_audit.column.actor': 'Acteur',
+        'knowledge_audit.column.process_count': 'Processus',
+        'knowledge_audit.column.task_count': 'Tâches',
+        'knowledge_audit.column.in': 'Transferts entrants',
+        'knowledge_audit.column.out': 'Transferts sortants',
+        'knowledge_audit.column.risk': 'Risque',
+        'knowledge_audit.column.query': 'Requête',
+        'knowledge_audit.column.count': 'Recherches',
+        'knowledge_audit.column.success': 'Taux de réussite',
+        'knowledge_audit.column.matches': 'Actifs trouvés',
+        'knowledge_audit.column.signal': 'Signal',
+        'knowledge_audit.column.age': 'Ancienneté',
+        'knowledge_audit.column.assigned': 'Attribution',
+        'knowledge_audit.column.feedback_id': 'ID du retour',
+        'knowledge_audit.column.category': 'Catégorie',
+        'knowledge_audit.column.promotion_status': 'Statut de promotion',
+        'knowledge_audit.column.disposition': 'Décision d’audit',
+        'knowledge_audit.column.assigned_to': 'Responsable',
+        'knowledge_audit.column.rationale': 'Justification',
+        'knowledge_audit.column.created': 'Création',
+        'knowledge_audit.column.updated': 'Mise à jour',
+        'knowledge_audit.card.review.title': 'Lacunes de revue',
+        'knowledge_audit.card.review.subtitle': 'Retards, dates ou validateurs manquants',
         'knowledge_audit.card.dependency.title': 'Risques de dépendance',
         'knowledge_audit.card.dependency.subtitle': 'Concentration des acteurs et goulots',
         'knowledge_audit.card.search.title': 'Écarts recherche-offre',
@@ -7961,9 +8160,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'search.table.status': 'Statut',
         'search.table.version': 'Version',
         'search.table.classification': 'Classification',
-        'search.restricted.process': '[Restreint] processus #{id}',
-        'search.restricted.asset': '[Restreint] actif #{id}',
-        'search.restricted.status': 'Restreint',
+        'search.restricted.process': '[Accès refusé] processus #{id}',
+        'search.restricted.asset': '[Accès refusé] actif #{id}',
+        'search.restricted.status': 'Accès refusé',
         'search.common.none': '—',
         'strategy.field.title': 'Titre',
         'strategy.field.summary': 'Résumé',
@@ -9238,7 +9437,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.governance_gap.stale_draft': 'Brouillon obsolète (>30 j)',
         'knowledge_audit.audit.governance_gap.stuck_review': 'Bloqué en revue (>14 j)',
         'knowledge_audit.audit.governance_gap.missing_effective_date': 'Publié sans date d’entrée en vigueur',
-        'knowledge_audit.audit.governance_gap.orphan_metadata': 'Métadonnées orphelines (propriétaire/validateur)',
+        'knowledge_audit.audit.governance_gap.orphan_metadata': 'Propriétaire ou validateur manquant ou inconnu',
         'knowledge_audit.audit.governance_gap.invalid_link': 'Référence de processus liée invalide',
         'knowledge_audit.audit.governance_gap.repeat_changes': 'Cycle de demandes de modifications répété ({cnt}x)',
         'knowledge_audit.audit.item_type.process': 'Processus',
@@ -9259,11 +9458,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.reco.coverage': 'Créer des liens Article de connaissance/Fiche de décision pour {count} processus publiés avec une couverture partielle ou manquante.',
         'knowledge_audit.audit.reco.overdue': 'Revoir {count} éléments publiés en retard et mettre à jour leur prochaine date de revue.',
         'knowledge_audit.audit.reco.missing_validator': 'Assigner des validateurs à {count} éléments sans responsable de revue.',
-        'knowledge_audit.audit.reco.dependency': 'Diversifier les affectations pour {count} acteurs/zones de processus à risque de dépendance.',
+        'knowledge_audit.audit.reco.dependency': 'Réexaminer la charge de {count} acteurs aux responsabilités concentrées.',
         'knowledge_audit.audit.reco.unsolved': 'Créer un article de connaissance pour {count} sujets de recherche non résolus ou non couverts récurrents.',
         'knowledge_audit.audit.reco.low_help': 'Améliorer ou refactoriser {count} articles de connaissance à faible utilité d’après les retours.',
-        'knowledge_audit.audit.reco.slow_topics': 'Étudier {count} sujets à récupération lente à forte demande de recherche.',
-        'knowledge_audit.audit.reco.governance': 'Résoudre les problèmes d’intégrité de gouvernance : {stale} brouillons obsolètes, {stuck} revues bloquées, {meta} lacunes de métadonnées.',
+        'knowledge_audit.audit.reco.slow_topics': 'Analyser les lenteurs de recherche pour {count} requêtes fréquentes.',
+        'knowledge_audit.audit.reco.governance': 'Vérifier la gouvernance. Brouillons anciens ({stale}), revues bloquées ({stuck}), autres lacunes ({meta}).',
         'knowledge_audit.audit.reco_action.process_form': 'Ouvrir Modèle → Formulaire processus',
         'knowledge_audit.audit.reco_action.review_calendar': 'Ouvrir Gouvernance → Calendrier de revue',
         'knowledge_audit.audit.reco_action.validation_queue': 'Ouvrir Gouvernance → File de validation',
@@ -9320,13 +9519,13 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
             "L'onglet Entrées d'audit est l'espace de travail analytique principal de l'Audit de connaissances. "
             "Tout le contenu ci-dessous est calculé à partir des données déjà présentes dans le système ; vous ne saisissez pas directement de données d'audit ici — vous les analysez.\n\n"
             "Ce que contient l'onglet :\n"
-            "- Score de santé des connaissances — Un agrégat de 0 à 100 % des cinq dimensions d'audit. Couleur : vert (≥80 %), orange (60–79 %), rouge (<60 %).\n"
+            "- Score de santé des connaissances — Un indicateur heuristique fondé sur la couverture, les retards et les anomalies de gouvernance.\n"
             "- Filtres d'audit — Cadrez l'analyse sur Global / une Institution / Département / Type / Statut spécifique.\n"
             "- Résumé de l'audit de connaissances — Cinq cartes métriques, une par dimension d'audit, indiquant le nombre de problèmes trouvés.\n"
             "- Couverture & lacunes — Liste les processus dépourvus d'article de connaissance ou de registre de décision.\n"
             "- Risque de dépendance — Identifie les acteurs qui concentrent trop de rôles de processus ou de transferts (candidats au point unique de défaillance).\n"
             "- Recherche & récupération — Associe les requêtes des utilisateurs à leur taux de succès et au nombre d'actifs correspondants, faisant émerger des signaux de lacune.\n"
-            "- Gouvernance & qualité — Liste les Lacunes de revue (éléments dépassant leur prochaine date de revue) et les Lacunes de gouvernance (éléments avec problèmes de métadonnées ou de flux).\n"
+            "- Gouvernance & qualité — Liste les lacunes de revue (retards, dates ou validateurs manquants) et les Lacunes de gouvernance (éléments avec problèmes de métadonnées ou de flux).\n"
             "- Retours promus — Éléments de retour qui ont été promus à une disposition de niveau audit, avec justification.\n"
             "- Recommandations — Bannières d'action générées algorithmiquement avec étiquettes de gravité et liens de navigation directs.\n\n"
             "Comment lire cet onglet :\n"
@@ -9390,35 +9589,30 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         ),
         'knowledge_audit.v2.help.health_score.title': 'À propos du score de santé des connaissances',
         'knowledge_audit.v2.help.health_score.body': (
-            "Le Score de santé des connaissances est un agrégat de 0 à 100 % des cinq dimensions d'audit :\n\n"
-            "- Couverture (poids 25 %) — Pourcentage de processus disposant à la fois d'un article de connaissance et d'un registre de décision\n"
-            "- Revues (poids 20 %) — Pourcentage d'éléments publiés qui NE SONT PAS en retard de revue périodique\n"
-            "- Dépendances (poids 20 %) — Pourcentage d'acteurs en dessous du seuil de point unique de défaillance\n"
-            "- Recherche (poids 15 %) — Taux de succès moyen des requêtes de recherche récentes\n"
-            "- Gouvernance (poids 20 %) — Pourcentage d'éléments sans problème de métadonnées ou d'intégrité de flux\n\n"
-            "Seuils de couleur :\n"
-            "- Vert (≥80 %) — Sain\n"
-            "- Orange (60–79 %) — Travail nécessaire\n"
-            "- Rouge (<60 %) — Critique\n\n"
-            "Le score est calculé en direct chaque fois que vous changez les Filtres d'audit. Ce N'EST PAS un benchmark par rapport à d'autres organisations ; "
-            "c'est l'état actuel de votre organisation par rapport à son propre idéal."
+            'H = max(0, 100 − 5C − 5O − 3G) points.\n'
+            'C dénombre les processus publiés sans article ou fiche de décision publié. Chaque processus compte une fois.\n'
+            'O dénombre les éléments publiés dont la date de revue précède le jour de référence.\n'
+            'G dénombre les anomalies de gouvernance, notamment les métadonnées incomplètes, les liens invalides, les brouillons et revues anciens et les retours répétés encore ouverts. Un élément peut cumuler plusieurs anomalies.\n'
+            '\n'
+            'La couverture et les retards reçoivent une priorité supérieure (cinq points) aux autres anomalies de gouvernance (trois points). Ces poids fixes ne sont pas étalonnés. Les résultats dépendent du volume et des filtres. Éviter les comparaisons entre organismes et toute conclusion sur la maturité.\n'
+            '\n'
+            'Les lacunes de revue incluent les dates et validateurs manquants. Seuls les retards entrent dans O. Un validateur manquant entraîne aussi un défaut de métadonnées dans G. Les dépendances, les recherches et les dates manquantes restent sans pénalité directe.\n'
+            '\n'
+            'Le vert commence à 80 points et l’orange à 60. En dessous de 60, le score est rouge. Sans processus publié, le score est indisponible.'
         ),
         'knowledge_audit.v2.help.filters.title': "À propos des filtres d'audit",
         'knowledge_audit.v2.help.filters.body': (
-            "Les filtres cadrent toute l'analyse Entrées d'audit. Changer un filtre recalcule le Score de santé, toutes les métriques de résumé "
-            "et tous les tableaux d'exploration de cet onglet.\n\n"
-            "- Périmètre — Global (toute l'organisation) / Institution / Département. Définit l'étendue.\n"
-            "- Institution — Institution spécifique à analyser (quand Périmètre = Institution).\n"
-            "- Département — Département spécifique (quand Périmètre = Département).\n"
-            "- Type — Filtrer sur des types d'actifs de connaissance spécifiques (KA / ADR / SOP / etc.) ou processus uniquement.\n"
-            "- Statut — Filtrer sur des états du cycle de vie spécifiques (Brouillon / En revue / Publié / Archivé).\n\n"
-            "Conseil : lancez d'abord un audit Global pour voir la santé d'ensemble, puis explorez l'institution ou le département le moins performant."
+            'Sélectionner le périmètre global, une institution ou un département, puis préciser le type ou le statut.\n'
+            '\n'
+            'Un actif relève de l’institution ou du département du processus lié. Les actifs non liés apparaissent au niveau global. La couverture des processus tient compte des actifs publiés même si seuls les processus sont affichés. Une sélection limitée aux actifs affiche les anomalies sans score de processus.\n'
+            '\n'
+            'Seuls les éléments visibles par l’acteur sont inclus. Les recherches et retours sans élément attribuable apparaissent uniquement pour un administrateur en vue globale sans filtre.'
         ),
         'knowledge_audit.v2.help.summary_cards.title': "À propos des cartes de résumé d'audit",
         'knowledge_audit.v2.help.summary_cards.body': (
             "Les cinq cartes de résumé font émerger chacune le nombre de problèmes d'une dimension d'audit.\n\n"
             "- Lacunes de couverture — Processus dépourvus d'article de connaissance ou de registre de décision. Indique une dette documentaire.\n"
-            "- Revues en retard — Éléments publiés ayant dépassé leur prochaine date de revue. Indique une dette de gouvernance.\n"
+            "- Lacunes de revue — Retards, dates et validateurs manquants. Les échéances proches sont indicatives.\n"
             "- Risques de dépendance — Acteurs avec trop de rôles ou transferts (candidats au point unique de défaillance). Indique un risque de résilience.\n"
             "- Lacunes recherche-offre — Requêtes utilisateurs avec faible taux de succès ou sans actifs correspondants. Indique des lacunes de récupération ou de contenu.\n"
             "- Intégrité de gouvernance — Éléments avec problèmes de métadonnées, de flux ou de nommage. Indique des lacunes de discipline qualité.\n\n"
@@ -9432,7 +9626,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
             "- Processus — Nom du processus\n"
             "- Département — Département propriétaire\n"
             "- Article de connaissance — Si le processus possède au moins un KA publié\n"
-            "- Registre de décision — Si le processus possède au moins un ADR documentant les décisions clés\n"
+            "- Registre de décision — Si le processus possède au moins une fiche de décision publiée\n"
             "- Statut de couverture — Statut calculé à partir de ce qui précède\n\n"
             "Boutons d'action :\n"
             "- Ouvrir le processus — Naviguer vers la page Processus avec ce processus présélectionné\n"
@@ -10242,8 +10436,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'my_work.reason.summary_informational': 'La ligne de résumé est informative.',
         'my_work.reason.action_unavailable': 'Action indisponible.',
         'my_work.reason.select_item': 'Sélectionnez un élément pour continuer.',
-        'my_work.restricted.process_prefix_fmt': '[Restreint] processus n°{id}',
-        'my_work.restricted.asset_prefix_fmt': '[Restreint] actif n°{id}',
+        'my_work.restricted.process_prefix_fmt': '[Accès refusé] processus n°{id}',
+        'my_work.restricted.asset_prefix_fmt': '[Accès refusé] actif n°{id}',
         'my_work.type.process': 'Processus',
         'my_work.type.adr': 'Fiche de décision',
         'my_work.type.ka': 'Article de connaissance',
@@ -10368,7 +10562,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'process.v2.explain.editable.cannot_published': 'Modification impossible : le processus est Publié. Cliquez sur Créer une nouvelle version pour démarrer un brouillon.',
         'process.v2.explain.editable.cannot_retired': 'Modification impossible : le processus a été Retiré.',
         'process.v2.explain.editable.cannot_role': "Modification impossible : votre rôle actuel ne le permet pas.",
-        'process.v2.explain.editable.cannot_view': "Modification impossible : ce processus est Restreint. Demandez l'accès pour voir le contenu.",
+        'process.v2.explain.editable.cannot_view': "Vous n’avez pas l’autorisation de modifier ce processus. Demandez l'accès pour voir le contenu.",
         'process.v2.explain.editable.ok': 'Vous pouvez modifier ce processus.',
         'process.v2.explain.publish.cannot_status': "Publication impossible : le validateur n'a pas encore approuvé.",
         'process.v2.explain.publish.cannot_role': 'Publication impossible : votre rôle n\'est pas Validateur ni Administrateur.',
@@ -10376,8 +10570,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'process.v2.explain.publish.ok': 'Ce processus est prêt à être publié.',
         # Processus v2 — Élément restreint (PARTIE 10)
         'process.v2.restricted.title': 'Accès requis',
-        'process.v2.restricted.body': "Ce processus est Restreint. Vous devez être membre du groupe d'accès {group} pour voir son contenu.",
-        'process.v2.restricted.body_no_group': "Ce processus est Restreint. Demandez l'accès à votre administrateur pour voir son contenu.",
+        'process.v2.restricted.body': "Vous devez être membre du groupe d'accès {group} pour voir son contenu.",
+        'process.v2.restricted.body_no_group': "Demandez l'accès à votre administrateur pour voir son contenu.",
         'process.v2.restricted.request_button': "Demander l'accès",
         # Processus v2 — Libellés de groupes d'actions (PARTIE 9)
         'process.v2.actions.editor_label': 'Actions Éditeur',
@@ -10521,8 +10715,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_assets.v2.advanced_filters.with_count': '{chev} Filtres avancés ({n})',
         # Élément restreint (PARTIE 10)
         'knowledge_assets.v2.restricted.title': 'Accès requis',
-        'knowledge_assets.v2.restricted.body': "Cet actif est Restreint. Les membres du groupe d'accès {group} peuvent voir son contenu.",
-        'knowledge_assets.v2.restricted.body_no_group': "Cet actif est Restreint. Demandez l'accès à votre administrateur pour voir son contenu.",
+        'knowledge_assets.v2.restricted.body': "Les membres du groupe d'accès {group} peuvent voir son contenu.",
+        'knowledge_assets.v2.restricted.body_no_group': "Demandez l'accès à votre administrateur pour voir son contenu.",
         'knowledge_assets.v2.restricted.request_button': "Demander l'accès",
         # Indicateur de processus lié (PARTIE 11)
         'knowledge_assets.v2.linked_process.row': '🔗 P{id}',

@@ -1,3 +1,4 @@
+from data.clock import utc_now
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import csv
@@ -3596,7 +3597,7 @@ class InsightsPageMixin:
                 except sqlite3.Error:
                     total_disposal_count = 0
                 try:
-                    cutoff = (datetime.utcnow() - timedelta(days=365)).isoformat(timespec='seconds')
+                    cutoff = (utc_now() - timedelta(days=365)).isoformat(timespec='seconds')
                     recent_disposal_count = cur.execute(
                         'SELECT COUNT(*) FROM disposal_register WHERE disposal_date >= ?',
                         (cutoff,),

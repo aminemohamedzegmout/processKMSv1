@@ -1,8 +1,7 @@
-"""Seed/reset demo data and run framework scenario validations.
+"""Create new demo data and run framework scenario validations.
 
 Usage:
-  python scenario_seed.py --db demo_framework.db
-  python scenario_seed.py --db demo_framework.db --validate
+  python -m scripts.scenario_seed --db demo_framework.db --validate
 """
 
 from __future__ import annotations
@@ -54,14 +53,13 @@ ACTORS = {
 
 
 def _reset_database(db_path: str):
-    """Reset a dedicated demo DB path so demo data is isolated and repeatable."""
+    """Create an isolated fixture without replacing an existing database."""
+    path = Path(db_path).expanduser().absolute()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600, exist_ok=False)
     if database._conn is not None:
         database._conn.close()
     database._conn = None
-
-    path = Path(db_path)
-    if path.exists():
-        path.unlink()
 
     database.DB_NAME = str(path)
     database._db_path = None
@@ -172,51 +170,65 @@ def seed_framework_scenarios(db_path: str = 'demo_framework.db') -> Dict:
 
     adrs = {
         'a1_draft': database.insert_knowledge_asset(
-            ADR_NAMES['a1_draft'], '', asset_type='ADR', status='Draft', owner_actor_id=actors['editor'],
+            ADR_NAMES['a1_draft'], actor_id=actors['editor'], process_id=processes['p1_draft_editor'],
+            asset_type='ADR', status='Draft', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal'
         ),
         'a2_under_review': database.insert_knowledge_asset(
-            ADR_NAMES['a2_under_review'], '', asset_type='ADR', status='Under Review', owner_actor_id=actors['editor'],
+            ADR_NAMES['a2_under_review'], actor_id=actors['editor'], process_id=processes['p2_under_review_reviewer'],
+            asset_type='ADR', status='Under Review', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal'
         ),
         'a3_published': database.insert_knowledge_asset(
-            ADR_NAMES['a3_published'], '', asset_type='ADR', status='Published', owner_actor_id=actors['editor'],
+            ADR_NAMES['a3_published'], actor_id=actors['editor'], process_id=processes['p3_due_reviewer'],
+            asset_type='ADR', status='Published', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal', next_review_date=due_soon
         ),
         'a4_returned': database.insert_knowledge_asset(
-            ADR_NAMES['a4_returned'], '', asset_type='ADR', status='Draft', owner_actor_id=actors['editor'],
+            ADR_NAMES['a4_returned'], actor_id=actors['editor'], process_id=processes['p3_due_reviewer'],
+            asset_type='ADR', status='Draft', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal'
         ),
     }
-    database.add_review_comment('asset', adrs['a4_returned'], 'Under Review', 'Draft', actors['reviewer'], 'Please add procurement risk rationale and rollback strategy.')
+    database.update_knowledge_asset_status(adrs['a4_returned'], 'Under Review', actor_id=actors['editor'])
+    database.update_knowledge_asset_status(adrs['a4_returned'], 'Draft', actor_id=actors['reviewer'],
+                                           feedback='Please add procurement risk rationale and rollback strategy.')
 
     kas = {
         'k1_published': database.insert_knowledge_asset(
-            KA_NAMES['k1_published'], '', asset_type='KA', status='Published', owner_actor_id=actors['editor'],
+            KA_NAMES['k1_published'], actor_id=actors['editor'], process_id=processes['p3_due_reviewer'],
+            asset_type='KA', status='Published', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal', tags='printer,access'
         ),
         'k2_low_helpfulness': database.insert_knowledge_asset(
-            KA_NAMES['k2_low_helpfulness'], '', asset_type='KA', status='Published', owner_actor_id=actors['editor'],
+            KA_NAMES['k2_low_helpfulness'], actor_id=actors['editor'], process_id=processes['p6_overdue'],
+            asset_type='KA', status='Published', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal', tags='vpn,quick-fix'
         ),
         'k3_restricted': database.insert_knowledge_asset(
-            KA_NAMES['k3_restricted'], '', asset_type='KA', status='Published', owner_actor_id=actors['editor'],
+            KA_NAMES['k3_restricted'], actor_id=actors['editor'], process_id=processes['p5_viewer_visible'],
+            asset_type='KA', status='Published', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Restricted',
             access_group_id=access_group_id, tags='lab,procedure'
         ),
         'k4_returned': database.insert_knowledge_asset(
-            KA_NAMES['k4_returned'], '', asset_type='KA', status='Draft', owner_actor_id=actors['editor'],
+            KA_NAMES['k4_returned'], actor_id=actors['editor'], process_id=processes['p4_due_editor'],
+            asset_type='KA', status='Draft', owner_actor_id=actors['editor'],
             validator_actor_id=actors['reviewer'], effective_date=due_now, classification='Internal', tags='password,reset'
         ),
     }
-    database.add_review_comment('asset', kas['k4_returned'], 'Under Review', 'Draft', actors['reviewer'], 'Add clearer pre-checks before reset and user verification step.')
+    database.update_knowledge_asset_status(kas['k4_returned'], 'Under Review', actor_id=actors['editor'])
+    database.update_knowledge_asset_status(kas['k4_returned'], 'Draft', actor_id=actors['reviewer'],
+                                           feedback='Add clearer pre-checks before reset and user verification step.')
 
     database.insert_ka_feedback(actors['viewer'], kas['k2_low_helpfulness'], 'vpn quick fix', False, notes='Did not solve root cause.')
     database.insert_ka_feedback(actors['viewer'], kas['k2_low_helpfulness'], 'vpn quick fix', False, notes='Still fails after steps.')
 
     database.update_process_status(processes['p1_draft_editor'], 'Under Review', actor_id=actors['editor'])
-    database.update_process_status(processes['p1_draft_editor'], 'Published', actor_id=actors['reviewer'])
-    database.update_process_status(processes['p1_draft_editor'], 'Draft', actor_id=actors['editor'])
+    database.update_process_status(
+        processes['p1_draft_editor'], 'Draft', actor_id=actors['reviewer'],
+        feedback='Clarify the approval steps and resubmit the procedure.', strict=True,
+    )
 
     return {
         'db_path': str(Path(db_path).resolve()),
@@ -323,20 +335,26 @@ def print_seed_summary(seed: Dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Seed/reset KM framework demo data and optionally validate scenarios.')
+    parser = argparse.ArgumentParser(description='Create KM framework demo data and optionally validate scenarios.')
     parser.add_argument('--db', default='demo_framework.db', help='SQLite DB path for isolated demo data')
     parser.add_argument('--validate', action='store_true', help='Run scenario pass/fail validation output')
     args = parser.parse_args()
 
-    seed = seed_framework_scenarios(args.db)
+    try:
+        seed = seed_framework_scenarios(args.db)
+    except FileExistsError:
+        parser.error('Choose a new database path. The existing file has been left untouched.')
     print_seed_summary(seed)
 
     if args.validate:
-        for scenario, (ok, note) in run_framework_validation(seed).items():
+        results = run_framework_validation(seed)
+        for scenario, (ok, note) in results.items():
             state = 'PASS' if ok else 'FAIL'
             print(f'[scenario] {scenario} -> {state}')
             if not ok:
                 print(f'  expected: {note}')
+        if not all(ok for ok, _ in results.values()):
+            raise SystemExit(1)
 
 
 if __name__ == '__main__':

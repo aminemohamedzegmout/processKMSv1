@@ -442,6 +442,13 @@ class EmployeesSectionMixin:
                 except tk.TclError:
                     pass
 
+    def _sync_account_choices(self):
+        rows = get_all_employees()
+        self.current_user_cb['values'] = [f"{r[0]}: {r[1]}" for r in rows]
+        current = next((r for r in rows if r[0] == self.current_user_actor_id), None)
+        if current:
+            self.current_user_var.set(f"{current[0]}: {current[1]}")
+
     def add_employee(self):
         actor_id, role = get_current_user(self)
         if not self.require_permission(role == 'Admin', self.tr('employees.permission.add', default='Only Admin can add employees.')):
@@ -452,6 +459,8 @@ class EmployeesSectionMixin:
                 self.tr('common.dialog.input_title', default='Input'),
                 self.tr('employees.validation.name_required', default='Name required'),
             )
+        if any(nm.casefold() == row[1].casefold() for row in get_all_employees()):
+            return messagebox.showwarning(self.tr('auth.signin'), self.tr('auth.duplicate'))
         eid = insert_employee(nm,
                         self.e_emp_pos.get(),
                         self.e_emp_dept.get(),
@@ -459,6 +468,7 @@ class EmployeesSectionMixin:
                         self.e_emp_role.get() or 'Viewer',
                         actor_id=self.current_user_actor_id)
         self._save_employee_groups(eid)
+        self._sync_account_choices()
         self._mark_ka_selectors_dirty(employees=True, access_groups=True)
         self.refresh_employees()
         self.refresh_institutions()
@@ -483,6 +493,8 @@ class EmployeesSectionMixin:
                 ),
             )
             return
+        if eid == actor_id and self.e_emp_role.get() != 'Admin':
+            return messagebox.showwarning(self.tr('auth.signin'), self.tr('auth.protect'))
         update_employee(eid,
                         self.e_emp_name.get(),
                         self.e_emp_pos.get(),
@@ -491,6 +503,7 @@ class EmployeesSectionMixin:
                         self.e_emp_role.get() or 'Viewer',
                         actor_id=self.current_user_actor_id)
         self._save_employee_groups(eid)
+        self._sync_account_choices()
         self.refresh_employees()
         self._mark_ka_selectors_dirty(employees=True, access_groups=True)
         self.refresh_institutions()
@@ -530,7 +543,10 @@ class EmployeesSectionMixin:
             self.tr('common.dialog.confirm_title', default='Confirm'),
             self.tr('employees.confirm.delete', default='Delete employee?'),
         ):
+            if eid == actor_id:
+                return messagebox.showwarning(self.tr('auth.signin'), self.tr('auth.protect'))
             delete_employee(eid)
+            self._sync_account_choices()
             self._mark_ka_selectors_dirty(employees=True, access_groups=True)
             self.refresh_employees()
             self.refresh_institutions()

@@ -7,6 +7,7 @@ at a glance and jump into the relevant page in one click.
 """
 from __future__ import annotations
 
+from data.clock import utc_now
 import tkinter as tk
 from tkinter import ttk
 
@@ -1475,7 +1476,7 @@ class FrameworkPageMixin:
                 except ValueError:
                     continue
                 else:
-                    delta = datetime.utcnow() - dt
+                    delta = utc_now() - dt
                     return int(delta.days / 30)
             return None
         except Exception:

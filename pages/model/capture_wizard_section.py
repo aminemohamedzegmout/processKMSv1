@@ -9,7 +9,6 @@ from services.database_compat import (
     get_knowledge_asset,
     get_process_catalog,
     insert_knowledge_asset,
-    log_audit,
     normalize_role,
     update_adr_content,
     update_aar_content,
@@ -1048,7 +1047,6 @@ class CaptureWizardSectionMixin:
             allowed, reason = can_submit_asset_for_review(get_knowledge_asset(aid), self.current_user_actor_id, self._current_user_role())
             if allowed:
                 update_knowledge_asset_status(aid, 'Under Review', actor_id=self.current_user_actor_id, context='Capture Wizard')
-                log_audit(self.current_user_actor_id, 'STATUS_CHANGE', 'knowledge_asset', aid, None, {'status': 'Under Review'}, context='Capture Wizard', notes='SUBMIT_REVIEW')
             else:
                 self.wizard_error_var.set(reason)
         self.wizard_draft = self._wizard_blank_draft()

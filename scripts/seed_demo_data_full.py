@@ -8,13 +8,9 @@ PART 4 seeds: KM strategy, knowledge audit, governance, sharing & culture,
               reports, admin, and deployment.
 
 Usage:
-  python scripts/seed_demo_data_full.py
-  python scripts/seed_demo_data_full.py --force
-  python scripts/seed_demo_data_full.py --reset
-  python scripts/seed_demo_data_full.py --part2
-  python scripts/seed_demo_data_full.py --part3
-  python scripts/seed_demo_data_full.py --part4
-  python scripts/seed_demo_data_full.py --all
+  python -m scripts.seed_demo_data_full --all --db demo_full.db
+
+The target must be new. Partial runs include earlier prerequisite parts.
 """
 
 from __future__ import annotations
@@ -30,7 +26,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import database
+import tempfile
 
 
 ACCESS_GROUPS = ['Public', 'Internal Staff', 'Compliance Team', 'Management']
@@ -497,26 +493,6 @@ def _resolve_process_ids() -> dict:
     return {name: pid for pid, name in rows}
 
 
-def _reset_database() -> None:
-    """Delete the current DB file and re-initialize the schema."""
-    db_path = Path(database.get_db_path())
-
-    if database._conn is not None:
-        try:
-            database._conn.close()
-        except Exception:
-            pass
-    database._conn = None
-    database._conn_path = None
-    database._db_path = None
-    database._db_source = None
-
-    if db_path.exists():
-        db_path.unlink()
-
-    database.init_db()
-
-
 def _seed_access_groups() -> dict:
     print('Creating access groups...', end=' ', flush=True)
     existing = {name: gid for gid, name in database.get_access_groups()}
@@ -633,17 +609,15 @@ def _seed_processes(actor_ids: dict, groups: dict) -> int:
     return total_tasks
 
 
-_TYPE_CONTENT_FNS = {
-    'KA': database.update_ka_content,
-    'ADR': database.update_adr_content,
-    'SOP': database.update_sop_content,
-    'FAQ': database.update_faq_content,
-    'CHECKLIST': database.update_checklist_content,
-    'AAR': database.update_aar_content,
-}
-
-
 def _seed_knowledge_assets(actor_ids: dict, groups: dict, process_ids: dict) -> int:
+    content_functions = {
+        'KA': database.update_ka_content,
+        'ADR': database.update_adr_content,
+        'SOP': database.update_sop_content,
+        'FAQ': database.update_faq_content,
+        'CHECKLIST': database.update_checklist_content,
+        'AAR': database.update_aar_content,
+    }
     print('Creating knowledge assets...')
     admin_id = None
     c = database.get_connection().cursor()
@@ -686,7 +660,7 @@ def _seed_knowledge_assets(actor_ids: dict, groups: dict, process_ids: dict) -> 
 
         content = spec.get('content')
         if content:
-            update_fn = _TYPE_CONTENT_FNS.get(asset_type)
+            update_fn = content_functions.get(asset_type)
             if update_fn is not None:
                 update_fn(aid, content, actor_id=admin_id)
 
@@ -1193,8 +1167,9 @@ def _seed_sharing_culture(actor_ids: dict) -> None:
         }, actor_id=submitter or admin_id)
         feedback_ids.append(fid)
 
-    from datetime import datetime as _datetime, timedelta as _timedelta
-    _now = _datetime.utcnow()
+    from datetime import timedelta as _timedelta
+    from data.clock import utc_now
+    _now = utc_now()
     feedback_items_specs = [
         {
             'submitter_actor_id': test_editor or karim or admin_id,
@@ -1460,20 +1435,16 @@ def _seed_deployment(actor_ids: dict) -> None:
 
 
 def _print_final_summary() -> None:
-    print()
-    print('Seed complete!')
-    print('  - 10 actors, 4 access groups')
-    print('  - 8 processes (3 Published, 2 Draft, 1 Under Review, 1 Retired) with 39 tasks')
-    print('  - 15 knowledge assets across 6 types')
-    print('  - 1 active KM strategy with 4 objectives, 3 domains, 5 roadmap items, 4 KPI targets')
-    print('  - 8 knowledge map entries, 5 risks, 1 questionnaire response')
-    print('  - 5 governance decisions, 3 meetings')
-    print('  - 4 onboarding items, 3 routines, 2 communities, 6 feedback, 4 recognition, 3 actions')
-    print('  - 12 KPI readings, 2 monthly reviews')
-    print('  - 3 disposal records, 5 access logs, 2 legal handling')
-    print('  - Phase 0 complete + Phase 1 partial, 2 maturity assessments')
-    print()
-    print("  Login as 'Initial Admin' to test as Admin, 'Test Editor' for Editor, etc.")
+    conn = database.get_connection()
+    by_status = conn.execute('SELECT status, COUNT(*) FROM processes GROUP BY status ORDER BY status')
+    statuses = ', '.join(f'{n} {status}' for status, n in by_status)
+    tasks = conn.execute('SELECT COUNT(*) FROM tasks').fetchone()[0]
+    groups = conn.execute('SELECT COUNT(*) FROM access_groups').fetchone()[0]
+    types = conn.execute('SELECT COUNT(DISTINCT asset_type) FROM knowledge_assets').fetchone()[0]
+    print(f'Seed complete. New demonstration database at {database.get_db_path()}')
+    print(f'  - {_count_actors()} actors, {groups} access groups')
+    print(f'  - {_count_processes()} processes ({statuses}) with {tasks} tasks')
+    print(f'  - {_count_assets()} knowledge assets across {types} types')
 
 
 def _run_part4() -> None:
@@ -1491,100 +1462,51 @@ def _run_part4() -> None:
     print('PART 4 complete.')
 
 
-def _run_part1(force: bool, reset: bool) -> tuple[dict, dict] | None:
-    if reset:
-        _reset_database()
-    else:
-        database.init_db()
+def _seed_new_database(path, last_part):
+    # The database module initialises storage at import. Use a temporary
+    # profile for that one-time operation, then select the new demo explicitly.
+    global database
+    from unittest.mock import patch
 
-    if not force and not reset:
-        if _count_actors() > 5:
-            print('Database already has data. Use --force to seed anyway.')
-            return None
+    with tempfile.TemporaryDirectory() as folder, patch.dict(
+        os.environ, {'HOME': folder, 'APPDATA': folder, 'LOCALAPPDATA': folder}
+    ):
+        import database
+        database.DB_NAME = str(path)
+        database.init_db()
 
     groups = _seed_access_groups()
     actor_ids = _seed_actors(groups)
-    return actor_ids, groups
-
-
-def _run_part2() -> int:
-    database.init_db()
-    groups = {name: gid for gid, name in database.get_access_groups()}
-    actor_ids = _resolve_actor_ids()
-    total_tasks = _seed_processes(actor_ids, groups)
-    print(f'PART 2 complete: {len(PROCESSES)} processes with {total_tasks} total tasks')
-    return total_tasks
+    if last_part >= 2:
+        _seed_processes(actor_ids, groups)
+    if last_part >= 3:
+        _run_part3()
+    if last_part >= 4:
+        _run_part4()
+    _print_final_summary()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description='Seed the database with realistic demo data.'
+        description='Create a new synthetic database. Existing databases are never overwritten.'
     )
-    parser.add_argument('--force', action='store_true',
-                        help='Seed even if the database already has data.')
-    parser.add_argument('--reset', action='store_true',
-                        help='Wipe the database before seeding.')
-    parser.add_argument('--part2', action='store_true',
-                        help='Run only PART 2 (processes and tasks).')
-    parser.add_argument('--part3', action='store_true',
-                        help='Run only PART 3 (knowledge assets).')
-    parser.add_argument('--part4', action='store_true',
-                        help='Run only PART 4 (strategy, audit, governance, '
-                             'sharing, reports, admin, deployment).')
-    parser.add_argument('--all', action='store_true',
-                        help='Run all parts (PART 1 through PART 4).')
+    parser.add_argument('--db', type=Path, default=Path('demo_full.db'),
+                        help='New demonstration database path. Defaults to demo_full.db.')
+    parts = parser.add_mutually_exclusive_group()
+    for part in (1, 2, 3, 4):
+        parts.add_argument(f'--part{part}', action='store_const', dest='last_part', const=part,
+                           help=f'Seed parts 1 through {part}.')
+    parts.add_argument('--all', action='store_const', dest='last_part', const=4, help='Seed all four parts.')
     args = parser.parse_args()
-
-    if args.part4 and not args.all:
-        _run_part4()
-        _print_final_summary()
-        return 0
-
-    if args.part3 and not args.all:
-        _run_part3()
-        return 0
-
-    if args.part2 and not args.all:
-        _run_part2()
-        return 0
-
-    result = _run_part1(force=args.force, reset=args.reset)
-    if result is None:
-        return 0
-
-    # Auto-run PART 2 when --all/--reset, or when actors are seeded but no
-    # processes exist yet.
-    should_run_part2 = (
-        args.all
-        or args.reset
-        or (_count_actors() >= 10 and _count_processes() == 0)
-    )
-    if should_run_part2:
-        _run_part2()
-    else:
-        print('PART 1 complete. Run with --part2/--part3/--part4 for the remaining parts.')
-        return 0
-
-    # Auto-run PART 3 when --all/--reset, or when processes are seeded but no
-    # knowledge assets exist yet.
-    should_run_part3 = (
-        args.all
-        or args.reset
-        or (_count_processes() > 0 and _count_assets() == 0)
-    )
-    if should_run_part3:
-        _run_part3()
-
-    # Auto-run PART 4 when --all/--reset, or when assets are seeded but no
-    # strategy exists yet.
-    should_run_part4 = (
-        args.all
-        or args.reset
-        or (_count_assets() > 0 and _count_strategies() == 0)
-    )
-    if should_run_part4:
-        _run_part4()
-        _print_final_summary()
+    path = args.db.expanduser().absolute()
+    try:
+        # Exclusive creation protects user data, including the normal application
+        # database, even if the caller accidentally supplies that path.
+        with path.open('xb'):
+            pass
+    except OSError as error:
+        parser.error(f'Choose a new file in a writable directory. {error}')
+    _seed_new_database(path, args.last_part or 4)
     return 0
 
 
