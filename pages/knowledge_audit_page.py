@@ -851,10 +851,11 @@ class KnowledgeAuditPageMixin:
             container, wraplength=420, justify='left',
             text=self._audit_t(
                 'audit.health.details',
-                default=('{day} · H = max(0, 100 − 5C − 5O − 3G)\n'
-                         'C (coverage gaps) = {c} · O (overdue) = {o} · G (governance) = {g}\n'
+                default=('{day} · H = max(0, 100 − 5C − 5O − 5S − 3G)\n'
+                         'C (coverage gaps) = {c} · O (overdue) = {o} · S (unscheduled) = {s} · G (affected records) = {g}\n'
                          'Heuristic points. See the help for limits and exclusions.'),
-                day=data.day.isoformat(), c=counts.coverage, o=counts.overdue, g=counts.governance,
+                day=data.day.isoformat(), c=counts.coverage, o=counts.overdue, s=counts.missing_schedule,
+                g=counts.governance,
             ),
         ).pack(side='left', padx=12)
 
@@ -1106,7 +1107,7 @@ class KnowledgeAuditPageMixin:
         governance_counts = Counter(reason for _, reason, _, _ in data.governance)
         stale_drafts = governance_counts['stale_draft']
         stuck_reviews = governance_counts['stuck_review']
-        meta_issues = counts.governance - stale_drafts - stuck_reviews
+        meta_issues = len(data.governance) - stale_drafts - stuck_reviews
         for item, reason, days, repeats in data.governance:
             item_type = item_process if item['kind'] == 'Process' else item['kind']
             age = '—'
@@ -1232,7 +1233,7 @@ class KnowledgeAuditPageMixin:
         self.audit_summary_vars['review'].set(str(overdue + missing_sched + missing_validator))
         self.audit_summary_vars['dependency'].set(str(dependency_count))
         self.audit_summary_vars['search'].set(str(unsolved_topics + low_help_assets + slow_topics))
-        governance_issue_count = counts.governance
+        governance_issue_count = len(data.governance)
         self.audit_summary_vars['governance'].set(str(governance_issue_count))
         health_score = counts.points()
         self._render_audit_health_score(health_score)
@@ -3010,7 +3011,7 @@ class KnowledgeAuditPageMixin:
         'health_score': (
             'About the Knowledge Health Score',
             (
-                'H = max(0, 100 − 5C − 5O − 3G) points.\n'
+                'H = max(0, 100 − 5C − 5O − 5S − 3G) points.\n'
                 'C counts published processes missing a published article or decision record. Each process counts once.\n'
                 'O counts published items whose next review date is before the reference day.\n'
                 'G counts governance findings, including incomplete metadata, invalid links, ageing drafts and reviews, and repeated returns still open. A record may have several findings.\n'

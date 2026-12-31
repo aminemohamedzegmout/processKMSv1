@@ -1,6 +1,6 @@
-# ProcessKMS 1.1.0
+# ProcessKMS 1.1.1
 
-A local French and English desktop system for recording procedures, managing six types of supporting knowledge, assigning reviews and tracking decisions. Version 1.1.0 is a corrective line based on the immutable [v1.0.0 source](https://github.com/aminemohamedzegmout/processKMSv1/tree/3ce2854f34726555e5033c34c99c1a0bc0062c68).
+A local French and English desktop system for recording procedures, managing six types of supporting knowledge, assigning reviews and tracking decisions. Version 1.1.1 is a separate corrective release based on [v1.1.0](https://github.com/aminemohamedzegmout/processKMSv1/tree/142779b66ddd25ef4281f7362740eb39bb8b4f33). Both that release and the [v1.0.0 source](https://github.com/aminemohamedzegmout/processKMSv1/tree/3ce2854f34726555e5033c34c99c1a0bc0062c68) remain available.
 
 ## Start the application
 
@@ -27,15 +27,15 @@ Local passwords use unique salts and PBKDF2-HMAC-SHA256 with 600,000 iterations.
 
 ## Keep older data separate
 
-The default profile is `~/.processkms/v1.1/` on Linux and macOS and `%APPDATA%\ProcessKMS\v1.1\` on Windows. The application stores `processkms.db`, settings and logs in this profile. It never automatically opens the previous default database. A new installation starts empty.
+The default profile is `~/.processkms/v1.1.1/` on Linux and macOS and `%APPDATA%\ProcessKMS\v1.1.1\` on Windows. The application stores `processkms.db`, settings and logs in this profile. It never automatically opens the previous default database. A new installation starts empty.
 
-For an optional upgrade, close both applications. Back up the old database. Before starting 1.1 for the first time, use the following command with a trusted source file.
+For an optional upgrade, close both applications. Back up the old database. Before starting 1.1.1 for the first time, use the following command with a trusted source file.
 
 ```sh
 python -m scripts.import_v1 "/path/to/old/processkms.db"
 ```
 
-This reads the source through SQLite in read-only mode, checks the copy and creates a new destination only if it is absent. The target filesystem must support hard links. The new app adds its tables when first opened. Protect the new profile during this initial setup. Credentials must be enrolled for its accounts. The old app must continue to use its own directory.
+This reads the source through SQLite in read-only mode, checks the copy and creates a new destination only if it is absent. The target filesystem must support hard links. The new app adds its tables when first opened. Protect the new profile during this initial setup. A v1.0.0 copy requires initial credential enrolment. A v1.1.0 copy retains its existing local accounts and credentials. Use a separate empty profile for each trial. The old app must continue to use its own directory.
 
 Recorded clone links can reconstruct ancestry. Inspect pre-existing invalid links, missing assignments and conflicting publications manually. The importer cannot infer data erased before the upgrade. It leaves historical approvals in place. As in the earlier version, startup may clean up aged empty drafts. Referenced drafts are protected.
 
@@ -43,15 +43,26 @@ Recorded clone links can reconstruct ancestry. Inspect pre-existing invalid link
 
 - The states are Draft, Under Review, Published, Superseded and Retired. Editors submit drafts. Assigned reviewers can request changes with an explanation, or approve the submitted version. Administrators have additional permissions, including retirement.
 - Both review interfaces keep the ordered comments on the reviewed record. Resubmission records a distinct event. Each successor has a separate identity and history. Approving a successor supersedes its previous published version in the same transaction.
-- A new procedure draft leaves the current procedure published. Publishing the successor or retiring the procedure opens impact reviews for linked active assets. Reviewers and administrators can use **Processes → Impact reviews**. Each decision needs a reason. Keep the historical link when appropriate or request a revision and verify it after review. The latter verification is a human judgement. The application preserves historical associations and keeps periodic dates independent.
+- A new procedure draft leaves the current procedure published. Publishing a successor or retiring a procedure opens a review for each directly linked draft, submitted or published asset. Periodic dates remain independent.
+- Reviewers and administrators use **Processes → Impact reviews**. A decision needs a reason. A request appears in the owning Editor’s **Processes → Corrections** inbox when the Editor can view the records. Approvers can retain a historical link with justification or verify an approved correction.
+- To correct published guidance, create a successor, edit the type-specific content, link it to the new procedure and submit it. If the procedure was retired without replacement, remove the obsolete link. A draft can be corrected in place. The Reviewer must inspect the approved correction before recording verification. The application checks the version relationship, edit history, approval and link, then records the evidence. A person must still assess the meaning of the new text.
+- Imported outstanding requests require fresh evidence of an edit and approval. Prior decisions retain their original evidence. When a draft with a completed review is deleted, authorised staff can still find the decision in review history.
 - A completed periodic review advances the date and preserves the original assignment, access group, procedure and schedule. The review calendar distinguishes decision records, articles, procedures, checklists, frequently asked questions and lessons learned.
-- Search uses SQLite full-text indexing where available and literal substring matching over all six content tables. Search filters distinguish type and status. By default each query fetches up to 100 procedures and 100 assets. Current publication, accessibility and text relevance are separate questions.
+- Search restricts matches to records the current account may view. The reader displays all six content types. Both SQLite full-text search and the fallback handle tested accented terms, separated words and literal substrings. The unfiltered Knowledge Assets list can still contain anonymous locked placeholders. A placeholder reveals the existence of a record.
+- The language switch preserves search text and filters within a session. Switching accounts clears that state.
 
 ## Knowledge Health Score
 
-For a scope containing published procedures, the diagnostic is `max(0, 100 − 5C − 5O − 3G)`. C counts each published procedure lacking a published article or decision record once. O counts overdue reviews. G counts the governance findings listed in the drill-down. Missing dates and missing validators are identified separately from overdue items. A missing validator may also constitute a governance finding. A scope without published procedures shows no score.
+The diagnostic applies to a selection containing at least one published procedure.
 
-The weights are uncalibrated design choices. The score depends on volume, date, filters and access. It should not be used to compare institutions or establish standards conformity. Run the synthetic example and sensitivity analysis with `python -m scripts.health_example`. See the [verification guide](verification/README.md) for the fixtures, limitations and test commands.
+`H = max(0, 100 − 5C − 5O − 5S − 3G)`
+
+- **C** counts published procedures missing a published knowledge article or decision record. Count each procedure once.
+- **O** counts overdue published records. **S** counts published records without a valid next review date. These categories are mutually exclusive. Removing an overdue date cannot remove the deduction. Dates due today or in the next 30 days are advisory.
+- **G** counts distinct records with governance findings. The detail table lists all findings even when several affect the same record. A record may also have a coverage or scheduling problem.
+- Draft inactivity uses the last update, including procedure task changes. A stalled review uses time since the latest submission. Thresholds are strictly over 30 and 14 days respectively. Unknown dates in older records are left unknown.
+
+The coefficients express uncalibrated design choices. Use the breakdown to identify work to do. Scores depend on repository size, date, visibility and filters. The floor can mask further deterioration. Avoid institutional rankings or claims of maturity. Version 1.1.0 used different scoring rules. Run `python -m scripts.health_example` to reproduce the dated cases in the [verification guide](verification/README.md).
 
 ## Licence and version identification
 

@@ -18,6 +18,7 @@ from services.activity_service import add_bookmark, bookmark_feature_enabled, ha
 from services.process_service import get_interactions_by_process, get_process_by_id
 
 from database import _fetch_actor_name
+from data.search_terms import ASSET_FIELDS
 from rendering.graph import generate_graph, generate_bpmn, generate_institution_bpmn
 from analytics.kpi import get_monthly_review_snapshot
 from rendering.widgets import Tooltip, Image, ImageCanvasViewer, bind_mousewheel, async_render
@@ -669,12 +670,15 @@ class VisualizePageMixin:
     def _filtered_visible_assets(self, filter_value):
         actor_id, role = get_current_user(self)
         results = []
+        allowed_links = {p['id'] for p in self._filtered_accessible_processes('')}
         for item in get_knowledge_assets_catalog():
             allowed, _reason = can_view_asset(item, actor_id, role)
             if not allowed:
                 continue
             if not self._matches_classification_filter(item.get('classification'), filter_value):
                 continue
+            if item.get('process_id') not in allowed_links:
+                item = dict(item, process_id=None)
             results.append(item)
         return results
 
@@ -1587,45 +1591,39 @@ class VisualizePageMixin:
         self._render_read_paragraph(article, self._join_sentences([
             self.tr('visualize.read.asset_intro', default='This {asset_type} knowledge page captures governed knowledge for consultation and reuse.', asset_type=asset_type),
             self._asset_value_or_fallback(asset, ['decision', 'problem', 'context', 'root_cause'], fallback=self.tr('visualize.read.asset_intro_fallback', default='It is intended to support informed operational or architectural decisions.')),
-            self.tr('visualize.read.asset_status_fmt', default='It is currently in {status} status and is read-only in this view.', status=asset.get('status') or 'Draft'),
+            self.tr('visualize.read.asset_status_fmt', default='It is currently in {status} status and is read-only in this view.', status=self.tr_status(asset.get('status') or 'Draft')),
         ]))
 
         self._render_read_section_header(article, self.tr('visualize.read.section.knowledge_content', default='Knowledge content'))
-        sections = [
-            (self.tr('visualize.read.asset_section.problem', default='Problem'), asset.get('problem') or ''),
-            (self.tr('visualize.read.asset_section.symptoms', default='Symptoms'), asset.get('symptoms') or ''),
-            (self.tr('visualize.read.asset_section.environment', default='Environment'), asset.get('environment') or ''),
-            (self.tr('visualize.read.asset_section.root_cause', default='Root Cause'), asset.get('root_cause') or ''),
-            (self.tr('visualize.read.asset_section.resolution_steps', default='Resolution Steps'), asset.get('resolution_steps') or ''),
-            (self.tr('visualize.read.asset_section.workarounds', default='Workarounds'), asset.get('workarounds') or ''),
-            (self.tr('visualize.read.asset_section.verification', default='Verification'), asset.get('verification') or ''),
-            (self.tr('visualize.read.asset_section.context', default='Context'), asset.get('context') or ''),
-            (self.tr('visualize.read.asset_section.decision', default='Decision'), asset.get('decision') or ''),
-            (self.tr('visualize.read.asset_section.rationale', default='Rationale'), asset.get('rationale') or ''),
-            (self.tr('visualize.read.asset_section.options_considered', default='Options Considered'), asset.get('options_considered') or ''),
-            (self.tr('visualize.read.asset_section.consequences', default='Consequences'), asset.get('consequences') or ''),
-            (self.tr('visualize.read.asset_section.references', default='References'), asset.get('references') or ''),
-        ]
+        kind = asset_type.lower()
         populated = 0
-        for title, content in sections:
-            if content.strip():
-                populated += 1
-                self._render_read_subsection(article, title)
-                self._render_read_paragraph(article, content.strip())
+        for name in ASSET_FIELDS.get(kind + '_content', '').split():
+            content = (asset.get(name) or '').strip()
+            if not content:
+                continue
+            if kind in ('adr', 'ka') or name == 'references':
+                key = f'visualize.read.asset_section.{name}'
+            else:
+                key = f"model.ka.field.{kind}.{name.removeprefix('checklist_')}"
+            self._render_read_subsection(article, self.tr(key, default=name.replace('_', ' ').capitalize()))
+            self._render_read_paragraph(article, content)
+            populated += 1
         if populated == 0:
             self._render_read_paragraph(article, self.tr('visualize.read.asset_no_sections', default='Detailed content sections have not been fully documented yet for this asset.'))
 
         pid = asset.get('process_id')
+        self.asset_read_visual_viewer = None
         self._render_read_section_header(article, self.tr('visualize.read.section.linked_process', default='Linked process context'))
         if pid:
             proc = get_process_by_id(pid)
-            if proc:
+            if proc and can_view_process(proc, *get_current_user(self))[0]:
                 process_name = (proc.get('name') or '').strip() or f'Process {pid}'
                 description = (proc.get('description') or '').strip() or self.tr('visualize.read.asset_linked_no_desc', default='The linked process has no extended description in the current record.')
                 self._render_read_paragraph(article, self.tr('visualize.read.asset_linked_fmt', default='This asset is linked to {name}. {description}', name=process_name, description=description))
+                self._render_process_visual_section(article, pid, self.tr('visualize.read.visual.intro_asset', default='For operational context, the related process visual is embedded below from existing process flow/render output.'), viewer_attr='asset_read_visual_viewer')
             else:
-                self._render_read_paragraph(article, self.tr('visualize.read.asset_linked_ref_fmt', default='This asset references process P{id}.', id=pid))
-            self._render_process_visual_section(article, pid, self.tr('visualize.read.visual.intro_asset', default='For operational context, the related process visual is embedded below from existing process flow/render output.'), viewer_attr='asset_read_visual_viewer')
+                self._render_read_paragraph(article, self.tr('common.msg.access_denied_detail',
+                                                            default='You do not have access to this item.'))
         else:
             self._render_read_paragraph(article, self.tr('visualize.read.asset_no_link', default='No process link is currently set for this asset.'))
 
@@ -1821,7 +1819,7 @@ class VisualizePageMixin:
     def _asset_governance_kv_items(self, asset):
         return [
             (self.tr('viz.v2.doc_info_type', default='Type'), (asset.get('asset_type') or 'ADR').upper()),
-            (self.tr('viz.v2.doc_info_status', default='Status'), asset.get('status') or 'Draft'),
+            (self.tr('viz.v2.doc_info_status', default='Status'), self.tr_status(asset.get('status') or 'Draft')),
             (self.tr('viz.v2.doc_info_version', default='Version'), asset.get('version') or 'v1.0'),
             (self.tr('viz.v2.doc_info_owner', default='Owner'), self._resolve_actor_label(asset.get('owner_actor_id'))),
             (self.tr('viz.v2.doc_info_validator', default='Validator'), self._resolve_actor_label(asset.get('validator_actor_id'))),

@@ -71,8 +71,8 @@ def test_review_rows_are_separate_and_due_soon_is_advisory(fixture):
     db.insert_process('Due in 31 days', '', **dict(meta, next_review_date='2026-07-31'))
     snap = health(conn)
     assert snap.review_counts == dict(missing_schedule=1, missing_validator=1, overdue_review=1, due_soon=2)
-    assert snap.score == HealthScore(5, 5, 1, 1)
-    assert snap.score.points() == 67
+    assert snap.score == HealthScore(5, 5, 1, 1, 1)
+    assert snap.score.points() == 62
     assert HealthScore(30, 30, 2, 5).points() == 0
 
 
@@ -83,9 +83,10 @@ def test_governance_does_not_leak_across_status_type_or_department(fixture):
     db.insert_knowledge_asset('Unlinked', asset_type='SOP')
     draft = db.insert_knowledge_asset('Draft', asset_type='KA', process_id=pid,
                                       **dict(meta, status='Draft', validator_actor_id=None))
-    conn.execute("UPDATE knowledge_assets SET created_at='2026-05-01'")
+    conn.execute("UPDATE knowledge_assets SET created_at='2026-05-01', updated_at='2026-05-01'")
     for text in ('Check detail.', 'Try again.'):
         db.add_review_comment('asset', draft, 'Under Review', 'Draft', meta['validator_actor_id'], text)
+    conn.execute("UPDATE knowledge_assets SET updated_at='2026-05-01' WHERE id=?", (draft,))
     scope = dict(scope='Department', institution='A', department='HR')
     selected = health(conn, **scope)
     assert [a['title'] for a in selected.assets] == ['Draft']
@@ -134,7 +135,7 @@ def test_french_filters_drilldown_and_singular_recommendations(fixture):
     db.insert_process('Hidden draft', '', status='Draft')
     ui = HeadlessAudit('fr', type='Process', status='Published')
     ui.refresh_knowledge_audit(reference_day=DAY)
-    assert ui.points == 82
+    assert ui.points == 77
     assert len(ui.tables['review']) == 3
     assert len(ui.tables['governance']) == 1
     assert ui.tables['review'][0][0] == 'Processus'
@@ -169,7 +170,7 @@ def test_department_filters_tasks_search_and_restricted_records(fixture):
 def test_help_text_reports_fixed_counts_and_no_percentage_weights():
     for lang in ('en', 'fr'):
         text = Localizer(lang).tr('knowledge_audit.v2.help.health_score.body')
-        assert '100 − 5C − 5O − 3G' in text and '%' not in text
+        assert '100 − 5C − 5O − 5S − 3G' in text and '%' not in text
         assert ('uncalibrated' if lang == 'en' else 'pas étalonnés') in text
 
 
@@ -178,11 +179,11 @@ def test_synthetic_example_is_deterministic_and_uses_only_disposable_storage(tmp
     result = subprocess.run([sys.executable, '-m', 'scripts.health_example'], cwd=ROOT,
                             capture_output=True, text=True, check=True, env=env)
     data = json.loads(result.stdout)
-    assert data['points'] == 60
-    assert data['counts'] == dict(published_processes=4, coverage=4, overdue=1, governance=5)
+    assert data['points'] == 40
+    assert data['counts'] == dict(published_processes=4, coverage=4, overdue=1, governance=5, missing_schedule=4)
     assert [row['id'] for row in data['review'] if row['reason'] == 'missing_schedule'] == [1, 2, 4, 7]
     assert [row['id'] for row in data['review'] if row['reason'] == 'overdue_review'] == [14]
-    assert [r['points'] for r in data['sensitivity']] == [64, 56, 61, 59, 65, 55]
+    assert [r['points'] for r in data['sensitivity']] == [44, 36, 45, 35, 45, 35]
     assert not list(tmp_path.rglob('*.db'))
 
 

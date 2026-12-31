@@ -32,7 +32,7 @@ from services.asset_service import (
     update_knowledge_asset_status,
     update_sop_content,
 )
-from services.process_service import get_process_catalog, get_process_name
+from services.process_service import get_process_catalog, get_process_name, get_process_by_id
 from services.search_service import search_processes
 from governance import (
     can_actor_mark_reviewed,
@@ -44,12 +44,15 @@ from governance import (
     can_delete_entity,
     can_submit_asset_for_review,
     can_view_asset,
+    can_view_process,
     get_current_user,
 )
 from policy.rbac import CLASSIFICATIONS
 from rendering.widgets import Tooltip
 from ui_components.scrollable_frame import ScrollableFrame
 from ui_components.design_system import style_chip_button
+from ui_shared.forms.choices import choice_combo, governance_labels
+from ui_infra.interaction_messages import policy_reason_text
 from ui_shared.shared_ui import (
     build_action_bar as build_shared_action_bar,
     update_badge_and_guidance,
@@ -144,7 +147,7 @@ def _normalize_status(value):
     return raw or 'Draft'
 
 
-def _humanize_relative_time(timestamp):
+def _humanize_relative_time(timestamp, tr):
     """Return a short relative time like '3d ago' or absolute date."""
     if not timestamp:
         return ''
@@ -158,16 +161,23 @@ def _humanize_relative_time(timestamp):
             return str(timestamp)
     delta = utc_now() - ts
     if delta < timedelta(minutes=1):
-        return 'just now'
+        return tr('home.recent.just_now')
     if delta < timedelta(hours=1):
-        return f'{int(delta.total_seconds() // 60)}m ago'
+        n = int(delta.total_seconds() // 60)
+        return tr('home.recent.minute_ago') if n == 1 else tr('home.recent.minutes_ago', count=n)
     if delta < timedelta(days=1):
-        return f'{int(delta.total_seconds() // 3600)}h ago'
+        n = int(delta.total_seconds() // 3600)
+        return tr('home.recent.hour_ago') if n == 1 else tr('home.recent.hours_ago', count=n)
     if delta < timedelta(days=30):
-        return f'{delta.days}d ago'
-    if delta < timedelta(days=365):
-        return f'{delta.days // 30}mo ago'
+        return tr('home.recent.day_ago') if delta.days == 1 else tr('home.recent.days_ago', count=delta.days)
     return ts.strftime('%Y-%m-%d')
+
+
+def _selected_label(combo, identifier, empty=''):
+    if not identifier:
+        return empty
+    # Keep unknown historical identifiers intact until resolved by an editor.
+    return next((str(v) for v in combo['values'] if str(v).startswith(f'{identifier}: ')), str(identifier))
 
 
 def _asset_type_to_code(value):
@@ -204,13 +214,14 @@ class KnowledgeAssetsSectionMixin:
             return
 
         if force or self._ka_selectors_dirty['processes']:
-            process_rows = get_process_catalog()
-            proc_values = ['All'] + [f"{p['id']}: {p['name']}" for p in process_rows]
-            self.ka_process_filter_cb['values'] = proc_values
-            if self.ka_process_filter_var.get() not in proc_values:
-                self.ka_process_filter_var.set('All')
-            self.ka_process_cb['values'] = [''] + [f"{p['id']}: {p['name']}" for p in process_rows]
+            actor, role = get_current_user(self)
+            process_rows = [p for p in get_process_catalog() if can_view_process(p, actor, role)[0]]
+            choices = [f"{p['id']}: {p['name']}" for p in process_rows]
+            self.ka_process_filter_cb['values'] = [self.tr('model.ka.filter.all', default='All'), *choices]
+            self.ka_process_cb['values'] = ['', *choices]
             self._ka_selectors_dirty['processes'] = False
+            if self.ka_process_filter_var.get() not in ['All', *choices]:
+                self.ka_process_filter_var.set('All')
 
         if force or self._ka_selectors_dirty['employees']:
             actor_values = [f"{eid}: {nm}" for eid, nm, *_ in get_all_employees()]
@@ -220,11 +231,14 @@ class KnowledgeAssetsSectionMixin:
 
         if force or self._ka_selectors_dirty['access_groups']:
             groups = get_access_groups()
-            self.ka_access_group_cb['values'] = ['None'] + [f'{gid}: {name}' for gid, name in groups]
+            self.ka_access_group_cb['values'] = [self.tr('governance.option.none', default='None')] + [f'{gid}: {name}' for gid, name in groups]
             self._ka_selectors_dirty['access_groups'] = False
 
 
     def _build_knowledge_assets_tab(self, frm):
+        # The cache flags describe the current widgets. New widgets have no options,
+        # even when the previous set was fully populated before a language or role switch.
+        self._mark_ka_selectors_dirty(all_items=True)
         self.current_asset_id = None
         self.ka_search_var = tk.StringVar()
         self.ka_status_var = tk.StringVar(value='All')
@@ -348,13 +362,15 @@ class KnowledgeAssetsSectionMixin:
         f2 = ttk.Frame(self.ka_advanced_panel)
         f2.grid(row=0, column=0, sticky='ew')
         ttk.Label(f2, text=self.tr('model.ka.filter.status', default='Status')).grid(row=0, column=0, sticky='w')
-        ttk.Combobox(f2, textvariable=self.ka_status_var, state='readonly', values=['All', 'Draft', 'Under Review', 'Published', 'Superseded', 'Retired'], width=14).grid(row=0, column=1, padx=(8, 12))
+        choice_combo(f2, self.ka_status_var, governance_labels(['All', *self.process_statuses], self.tr),
+                     width=14).grid(row=0, column=1, padx=(8, 12))
         ttk.Label(f2, text=self.tr('model.ka.filter.class', default='Class')).grid(row=0, column=2, sticky='w')
-        ttk.Combobox(f2, textvariable=self.ka_class_var, state='readonly', values=['All', 'Public', 'Internal', 'Confidential', 'Restricted'], width=14).grid(row=0, column=3, padx=(8, 0))
+        choice_combo(f2, self.ka_class_var, governance_labels(['All', *CLASSIFICATIONS], self.tr),
+                     width=14).grid(row=0, column=3, padx=(8, 0))
         f3 = ttk.Frame(self.ka_advanced_panel)
         f3.grid(row=1, column=0, sticky='ew', pady=(6, 0))
         ttk.Label(f3, text=self.tr('model.ka.filter.linked_process', default='Linked Process')).grid(row=0, column=0, sticky='w')
-        self.ka_process_filter_cb = ttk.Combobox(f3, textvariable=self.ka_process_filter_var, state='readonly', width=28)
+        self.ka_process_filter_cb = choice_combo(f3, self.ka_process_filter_var, governance_labels(['All'], self.tr), width=28)
         self.ka_process_filter_cb.grid(row=0, column=1, padx=(8, 0))
         self.ka_process_filter_cb.bind('<<ComboboxSelected>>', lambda _e: self.refresh_knowledge_assets_list())
         # Keep the type filter wired to the chip bar (no visible combo).
@@ -406,6 +422,15 @@ class KnowledgeAssetsSectionMixin:
         right.grid_rowconfigure(3, weight=0)
         right.grid_columnconfigure(0, weight=1)
         split.add(right, weight=1)
+
+        # Keep the editor usable at normal laptop widths, even with long
+        # translated filter labels. Leave room for the user to move the sash.
+        def limit_list(event):
+            if event.width >= 400:
+                limit = max(200, event.width - 430)
+                if split.sashpos(0) > limit:
+                    split.sashpos(0, limit)
+        split.bind('<Configure>', limit_list, add='+')
 
         # PART 10: restricted-asset overlay (hidden by default).
         self.ka_restricted_overlay = ttk.Frame(right, style='Card.TFrame', padding=24)
@@ -508,7 +533,9 @@ class KnowledgeAssetsSectionMixin:
         type_picker = ttk.Frame(content_inner)
         type_picker.grid(row=0, column=0, sticky='ew', padx=PADX, pady=(PADY, 4))
         ttk.Label(type_picker, text=self.tr('model.ka.field.asset_type', default='Asset Type')).grid(row=0, column=0, sticky='w', padx=(0, 8))
-        self.ka_type_create_cb = ttk.Combobox(type_picker, textvariable=self.ka_asset_type_var, state='readonly', values=['Decision Record', 'Knowledge Article', 'Standard Procedure', 'FAQ', 'Checklist', 'Lessons Learned'], width=22)
+        self.ka_type_create_cb = choice_combo(type_picker, self.ka_asset_type_var, {
+            name: self.tr('model.ka.type.' + code, default=name) for code, name in ASSET_TYPE_DISPLAY.items()
+        }, width=22)
         self.ka_type_create_cb.grid(row=0, column=1, sticky='w')
         self.ka_type_create_cb.bind('<<ComboboxSelected>>', lambda _e: self._render_asset_content_editor())
         self.ka_btn_bookmark = ttk.Button(type_picker, textvariable=self.ka_bookmark_var, style='Secondary.TButton', command=self._toggle_asset_bookmark)
@@ -523,7 +550,7 @@ class KnowledgeAssetsSectionMixin:
 
         self.ka_content_frame = ttk.LabelFrame(content_inner, text=self.tr('model.ka.content.default', default='Asset Content'))
         self.ka_content_frame.grid(row=2, column=0, sticky='nsew', padx=PADX, pady=6)
-        self.ka_content_frame.columnconfigure(1, weight=1)
+        self.ka_content_frame.columnconfigure(0, weight=1)
         self.ka_text_widgets = {}
         self._render_asset_content_editor()
 
@@ -604,9 +631,11 @@ class KnowledgeAssetsSectionMixin:
         ttk.Label(gov_inner, text=self.tr('model.ka.field.next_review_date', default='Next Review Date')).grid(row=7, column=0, sticky='e', **gov_pad)
         ttk.Entry(gov_inner, textvariable=self.ka_next_review_var).grid(row=7, column=1, sticky='ew', **gov_pad)
         ttk.Label(gov_inner, text=self.tr('model.ka.field.classification', default='Classification')).grid(row=8, column=0, sticky='e', **gov_pad)
-        ttk.Combobox(gov_inner, textvariable=self.ka_classification_var, state='readonly', values=CLASSIFICATIONS).grid(row=8, column=1, sticky='ew', **gov_pad)
+        self.ka_classification_cb = choice_combo(
+            gov_inner, self.ka_classification_var, governance_labels(CLASSIFICATIONS, self.tr))
+        self.ka_classification_cb.grid(row=8, column=1, sticky='ew', **gov_pad)
         ttk.Label(gov_inner, text=self.tr('model.ka.field.access_group', default='Access Group')).grid(row=9, column=0, sticky='e', **gov_pad)
-        self.ka_access_group_cb = ttk.Combobox(gov_inner, textvariable=self.ka_access_group_var, state='readonly')
+        self.ka_access_group_cb = choice_combo(gov_inner, self.ka_access_group_var, governance_labels(['None'], self.tr))
         self.ka_access_group_cb.grid(row=9, column=1, sticky='ew', **gov_pad)
         self.ka_btn_sensitive_check = ttk.Button(
             gov_inner, text=self.tr('model.ka.btn.sensitive_check', default='Sensitive Data Check'),
@@ -782,7 +811,7 @@ class KnowledgeAssetsSectionMixin:
             return
         for child in self.ka_content_frame.winfo_children():
             child.destroy()
-        self.ka_content_frame.columnconfigure(1, weight=1)
+        self.ka_content_frame.columnconfigure(0, weight=1)
         self.ka_text_widgets = {}
         asset_type = _asset_type_to_code(self.ka_asset_type_var.get() or 'Decision Record').upper()
         if asset_type == 'KA':
@@ -847,8 +876,8 @@ class KnowledgeAssetsSectionMixin:
         self._ka_field_help_buttons = {}
         for idx, (key, lbl) in enumerate(fields):
             label_wrap = ttk.Frame(self.ka_content_frame)
-            label_wrap.grid(row=idx, column=0, sticky='ne', padx=(10, 8), pady=6)
-            ttk.Label(label_wrap, text=lbl).pack(side=tk.LEFT)
+            label_wrap.grid(row=2*idx, column=0, sticky='w', padx=10, pady=(5, 1))
+            ttk.Label(label_wrap, text=lbl, wraplength=250).pack(side=tk.LEFT)
             help_key = help_keys.get(key)
             if help_key:
                 title = self.tr(f'{help_key}.title', default=lbl)
@@ -862,22 +891,21 @@ class KnowledgeAssetsSectionMixin:
                 )
                 help_btn.pack(side=tk.LEFT, padx=(4, 0))
                 self._ka_field_help_buttons[key] = help_btn
-            txt = tk.Text(self.ka_content_frame, height=4, relief='solid', borderwidth=1, wrap='word')
-            txt.grid(row=idx, column=1, sticky='ew', padx=(0, 10), pady=6)
+            txt = tk.Text(self.ka_content_frame, height=4, width=20, relief='solid', borderwidth=1, wrap='word')
+            txt.grid(row=2*idx+1, column=0, sticky='ew', padx=10, pady=(0, 5))
             self.ka_text_widgets[key] = txt
 
     def _auto_select_asset_row(self):
         if not hasattr(self, 'ka_tv'):
             return None
-        rows = self.ka_tv.get_children()
+        locked = getattr(self, '_asset_restricted_reasons', {})
+        rows = [r for r in self.ka_tv.get_children() if int(r) not in locked]
         if not rows:
             return None
-        preferred = None
-        if self.current_asset_id is not None:
-            preferred = str(self.current_asset_id)
-        target = preferred if preferred and self.ka_tv.exists(preferred) else rows[0]
-        self._ka_ignore_select_event = True
-        self.ka_tv.selection_set(target)
+        preferred = str(self.current_asset_id)
+        target = preferred if preferred in rows else rows[0]
+        if self.ka_tv.selection() != (target,):
+            self.ka_tv.selection_set(target)
         self.ka_tv.focus(target)
         self.ka_tv.see(target)
         try:
@@ -887,7 +915,7 @@ class KnowledgeAssetsSectionMixin:
         return aid
 
     def refresh_knowledge_assets_list(self):
-        if not hasattr(self, 'ka_tv'):
+        if getattr(self, '_ka_resetting_filters', False) or not hasattr(self, 'ka_tv'):
             return
         self._refresh_knowledge_asset_selectors()
         rows = get_knowledge_assets_catalog()
@@ -902,11 +930,6 @@ class KnowledgeAssetsSectionMixin:
         for r in rows:
             allowed_for_count, _r = can_view_asset(r, actor_id, role)
             if not allowed_for_count:
-                # Count restricted but visible-as-locked assets.
-                type_counts['ALL'] += 1
-                code = (r.get('asset_type') or 'ADR').upper()
-                if code in type_counts:
-                    type_counts[code] += 1
                 continue
             type_counts['ALL'] += 1
             code = (r.get('asset_type') or 'ADR').upper()
@@ -919,7 +942,20 @@ class KnowledgeAssetsSectionMixin:
         q = self.ka_search_var.get().strip().lower()
         preset = self.ka_preset_var.get() or 'all'
         today_str = utc_now().date().isoformat()
+        unrestricted_list = (not q and preset == 'all' and all(
+            var.get() == 'All' for var in (self.ka_type_filter_var, self.ka_status_var,
+                                         self.ka_class_var, self.ka_process_filter_var)))
         for item in rows:
+            # Mask before applying filters. A search or a type filter must
+            # not establish whether a hidden title, link or status matches.
+            allowed, reason = can_view_asset(item, actor_id, role)
+            if not allowed:
+                if unrestricted_list:
+                    self._asset_restricted_reasons[item['id']] = reason
+                    self.ka_tv.insert('', 'end', iid=str(item['id']), tags=('row_locked',),
+                        values=('🔒', self.tr('knowledge_assets.v2.row.restricted_title',
+                                              default='Access required'), '', '', ''))
+                continue
             if q and q not in (item.get('title') or '').lower():
                 continue
             if self.ka_type_filter_var.get() != 'All' and item.get('asset_type') != _asset_type_to_code(self.ka_type_filter_var.get()):
@@ -953,30 +989,23 @@ class KnowledgeAssetsSectionMixin:
                     continue
                 if (item.get('status') or '') != 'Published':
                     continue
-            allowed, reason = can_view_asset(item, actor_id, role)
             iid = str(item['id'])
             asset_type = (item.get('asset_type') or 'ADR').upper()
             icon = ASSET_TYPE_ICON.get(asset_type, '📄')
             classification = (item.get('classification') or 'Internal').strip()
             lock_glyph = ' 🔒' if classification in ('Confidential', 'Restricted') else ''
-            if allowed:
-                title_text = (item.get('title') or '').strip() or self.tr('model.ka.untitled', default='Untitled {type}', type=asset_type)
-            else:
-                title_text = self.tr('knowledge_assets.v2.row.restricted_title', default='Access required')
+            title_text = (item.get('title') or '').strip() or self.tr('model.ka.untitled', default='Untitled {type}', type=asset_type)
             linked_pid = item.get('process_id')
-            if linked_pid:
+            if linked_pid and self._ka_visible_process(linked_pid):
                 title_text += f"  {self.tr('knowledge_assets.v2.linked_process.row', default='🔗 P{id}', id=linked_pid)}"
             display_icon = f"{icon}{lock_glyph}"
             status = _normalize_status(item.get('status'))
             raw_version = str(item.get('version') or '1.0').strip()
             version = raw_version if raw_version.lower().startswith('v') else f'v{raw_version}'
-            updated = _humanize_relative_time(item.get('updated_at')) or self.tr('knowledge_assets.v2.row.no_updated', default='—')
-            tag = f"status_{status.lower().replace(' ', '_')}" + ('_locked' if not allowed else '')
+            updated = _humanize_relative_time(item.get('updated_at'), self.tr) or self.tr('knowledge_assets.v2.row.no_updated', default='—')
             self.ka_tv.insert('', 'end', iid=iid,
-                              values=(display_icon, title_text, status, version, updated),
-                              tags=(tag, 'row_locked' if not allowed else ''))
-            if not allowed:
-                self._asset_restricted_reasons[item['id']] = reason
+                              values=(display_icon, title_text, self.tr_status(status), version, updated),
+                              tags=(f"status_{status.lower().replace(' ', '_')}",))
         if not self.ka_tv.get_children():
             self.ka_badge_var.set(self.tr('model.ka.badge.no_assets', default='No assets. Click New Decision Record'))
             if not rows and not self.ka_is_draft_session:
@@ -997,9 +1026,6 @@ class KnowledgeAssetsSectionMixin:
         self.refresh_adr_permissions_ui()
 
     def on_asset_selected(self, _event=None):
-        if getattr(self, '_ka_ignore_select_event', False):
-            self._ka_ignore_select_event = False
-            return
         sel = self.ka_tv.selection() if hasattr(self, 'ka_tv') else []
         if not sel:
             self._ka_select_user_intent = False
@@ -1013,11 +1039,44 @@ class KnowledgeAssetsSectionMixin:
             aid = int(sel[0])
         except (TypeError, ValueError):
             return
+        if aid == self.current_asset_id:
+            return
         reason = getattr(self, '_asset_restricted_reasons', {}).get(aid)
         if reason:
-            messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
             return
         self.open_knowledge_asset(aid)
+
+    def _ka_visible_process(self, pid):
+        if not pid:
+            return None
+        proc = get_process_by_id(pid)
+        return proc if proc and can_view_process(proc, *get_current_user(self))[0] else None
+
+    def _align_asset_selection(self, aid):
+        # Treeview delivers selection events asynchronously. Keep its current
+        # item and the form in agreement before any queued events can run.
+        tree = getattr(self, 'ka_tv', None)
+        if tree is None:
+            return
+        key = str(aid)
+        if not tree.exists(key):
+            self._ka_resetting_filters = True
+            try:
+                for var in (self.ka_type_filter_var, self.ka_class_var,
+                            self.ka_status_var, self.ka_process_filter_var):
+                    var.set('All')
+                self.ka_search_var.set('')
+                self.ka_preset_var.set('all')
+            finally:
+                self._ka_resetting_filters = False
+            self.refresh_knowledge_assets_list()
+            self._refresh_ka_preset_chips()
+        if tree.exists(key):
+            if tree.selection() != (key,):
+                tree.selection_set(key)
+            tree.focus(key)
+            tree.see(key)
 
     def open_knowledge_asset(self, aid):
         asset = get_knowledge_asset(aid)
@@ -1035,24 +1094,28 @@ class KnowledgeAssetsSectionMixin:
             self._update_ka_next_step_banner(asset)
             self.refresh_adr_permissions_ui()
             return
+        self._align_asset_selection(aid)
         self._hide_ka_restricted_overlay()
         self.ka_asset_type_var.set(_asset_type_to_display((asset.get('asset_type') or 'ADR').upper()))
         self._render_asset_content_editor()
         self.ka_type_create_cb.configure(state='disabled')
         self.ka_title_var.set(asset.get('title') or '')
-        self.ka_process_var.set(f"{asset['process_id']}: {get_process_name(asset['process_id'])}" if asset.get('process_id') else '')
+        proc = self._ka_visible_process(asset.get('process_id'))
+        self._ka_hidden_link = None if proc else asset.get('process_id')
+        self.ka_process_var.set(f"{proc['id']}: {proc['name']}" if proc else '')
         self.ka_tags_var.set(asset.get('tags') or '')
         self.ka_acronyms_var.set(asset.get('acronyms') or '')
         self.ka_synonyms_var.set(asset.get('synonyms') or '')
         self.ka_ar_var.set(asset.get('preferred_term_ar') or '')
         self.ka_fr_var.set(asset.get('preferred_term_fr') or '')
-        self.ka_owner_var.set(f"{asset['owner_actor_id']}: {asset['owner_actor_id']}" if asset.get('owner_actor_id') else '')
-        self.ka_validator_var.set(f"{asset['validator_actor_id']}: {asset['validator_actor_id']}" if asset.get('validator_actor_id') else '')
+        self.ka_owner_var.set(_selected_label(self.ka_owner_cb, asset.get('owner_actor_id')))
+        self.ka_validator_var.set(_selected_label(self.ka_validator_cb, asset.get('validator_actor_id')))
         self.ka_effective_var.set(asset.get('effective_date') or '')
         self.ka_review_freq_var.set(str(asset.get('review_frequency_months') or ''))
         self.ka_next_review_var.set(asset.get('next_review_date') or '')
         self.ka_classification_var.set(asset.get('classification') or 'Internal')
-        self.ka_access_group_var.set('None' if not asset.get('access_group_id') else str(asset.get('access_group_id')))
+        self.ka_access_group_var.set(_selected_label(
+            self.ka_access_group_cb, asset.get('access_group_id'), 'None'))
         _retention_code = asset.get('retention_category') or ''
         self.ka_retention_display_var.set(self._ka_retention_display(_retention_code))
         self.ka_retention_category_var.set(_retention_code)
@@ -1084,7 +1147,7 @@ class KnowledgeAssetsSectionMixin:
         # PART 3 & 4 & 11: lifecycle, next-step, linked-process indicator.
         self._update_ka_lifecycle_indicator(_status)
         self._update_ka_next_step_banner(asset)
-        self._update_linked_process_indicator(asset.get('process_id'))
+        self._update_linked_process_indicator(proc['id'] if proc else None)
         self.refresh_adr_permissions_ui()
         self._refresh_asset_bookmark_ui()
         # Refresh feedback tab whenever an asset is opened.
@@ -1095,10 +1158,11 @@ class KnowledgeAssetsSectionMixin:
                                     asset.get('classification'), 'view')
 
     def _asset_payload_from_form(self):
-        process_id = int(self.ka_process_var.get().split(':', 1)[0]) if self.ka_process_var.get() else None
+        process_id = int(self.ka_process_var.get().split(':', 1)[0]) if self.ka_process_var.get() else getattr(self, '_ka_hidden_link', None)
         owner_actor_id = int(self.ka_owner_var.get().split(':', 1)[0]) if self.ka_owner_var.get() else None
         validator_actor_id = int(self.ka_validator_var.get().split(':', 1)[0]) if self.ka_validator_var.get() else None
-        access_group_id = None if self.ka_access_group_var.get() in ('', 'None') else int(self.ka_access_group_var.get().split(':', 1)[0])
+        group = self.ka_access_group_var.get()
+        access_group_id = None if group in ('', 'None') else int(group.split(':', 1)[0])
         freq = self.ka_review_freq_var.get().strip()
         review_freq = int(freq) if freq.isdigit() else None
         return {
@@ -1126,7 +1190,6 @@ class KnowledgeAssetsSectionMixin:
         self._render_asset_content_editor()
         self.ka_type_create_cb.configure(state='readonly')
         self.ka_draft_content = {}
-        self._ka_ignore_select_event = True
         self._ka_select_user_intent = False
         self._clear_adr_form()
         self.refresh_knowledge_assets_list()
@@ -1139,6 +1202,7 @@ class KnowledgeAssetsSectionMixin:
 
     def _clear_adr_form(self):
         self.ka_title_var.set(self.tr('model.ka.untitled', default='Untitled {type}', type=self._active_asset_type()))
+        self._ka_hidden_link = None
         self.ka_process_var.set('')
         self.ka_tags_var.set('')
         self.ka_acronyms_var.set('')
@@ -1230,8 +1294,10 @@ class KnowledgeAssetsSectionMixin:
         missing = self._adr_missing_prereqs()
         editable = can_view and can_edit and status == 'Draft'
 
-        for w in (self.ka_owner_cb, self.ka_validator_cb, self.ka_process_cb, self.ka_access_group_cb):
+        for w in (self.ka_owner_cb, self.ka_validator_cb, self.ka_process_cb, self.ka_access_group_cb, self.ka_classification_cb):
             w.configure(state='readonly' if editable else 'disabled')
+        if getattr(self, '_ka_hidden_link', None):
+            self.ka_process_cb.configure(state='disabled')
         for w in (self.ka_btn_date_picker,):
             self._set_button_state(w, editable, edit_reason)
         for key in ('ka_title_var','ka_tags_var','ka_acronyms_var','ka_synonyms_var','ka_ar_var','ka_fr_var','ka_effective_var','ka_review_freq_var','ka_next_review_var'):
@@ -1446,7 +1512,7 @@ class KnowledgeAssetsSectionMixin:
         asset = get_knowledge_asset(self.current_asset_id)
         allowed, reason = can_edit_asset(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         update_knowledge_asset(self.current_asset_id, actor_id=self.current_user_actor_id, **payload)
         self._save_asset_content(self.current_asset_id)
         asset_status = (get_knowledge_asset(self.current_asset_id) or {}).get('status', '')
@@ -1493,7 +1559,7 @@ class KnowledgeAssetsSectionMixin:
         asset = get_knowledge_asset(self.current_asset_id)
         allowed, reason = can_submit_asset_for_review(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         update_knowledge_asset_status(self.current_asset_id, 'Under Review', actor_id=self.current_user_actor_id)
         self.refresh_knowledge_assets_list()
         self.open_knowledge_asset(self.current_asset_id)
@@ -1506,7 +1572,7 @@ class KnowledgeAssetsSectionMixin:
         asset = get_knowledge_asset(self.current_asset_id)
         allowed, reason = can_publish_asset(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         try:
             update_knowledge_asset_status(self.current_asset_id, 'Published', actor_id=self.current_user_actor_id)
         except AssetVersionConflict:
@@ -1523,7 +1589,7 @@ class KnowledgeAssetsSectionMixin:
         asset = get_knowledge_asset(self.current_asset_id)
         allowed, reason = can_create_new_asset_version(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         try:
             new_id = clone_adr_asset_version(self.current_asset_id, actor_id=self.current_user_actor_id)
         except AssetVersionConflict:
@@ -1542,7 +1608,7 @@ class KnowledgeAssetsSectionMixin:
         allowed, reason = can_retire_entity(
             asset.get('asset_type') or 'ADR', asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         update_knowledge_asset_status(self.current_asset_id, 'Retired', actor_id=self.current_user_actor_id)
         self.refresh_knowledge_assets_list()
         self.open_knowledge_asset(self.current_asset_id)
@@ -1570,7 +1636,7 @@ class KnowledgeAssetsSectionMixin:
         allowed, reason = can_delete_entity(
             asset.get('asset_type') or 'ADR', asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         if asset_has_open_impact(self.current_asset_id):
             return messagebox.showwarning(
                 self.tr('common.dialog.warning_title', default='Warning'),
@@ -2183,7 +2249,7 @@ class KnowledgeAssetsSectionMixin:
         kind = (asset.get('asset_type') or 'ADR').upper()
         allowed, reason = can_request_changes_entity(kind, asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
-            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), policy_reason_text(reason, self.tr))
         note = self._prompt_request_changes_note()
         if note is None:
             return

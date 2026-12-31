@@ -155,6 +155,8 @@ def init_db():
     _migrate_deployment_schema()
     from data import identity
     from data.process_impact import migrate_process_impact
+    from data import review_activity
+    review_activity.migrate(get_connection())
     identity.migrate(get_connection())
     migrate_process_impact(get_connection())
     cleanup_abandoned_untitled_drafts(days=7)
@@ -1567,6 +1569,9 @@ def insert_process(name, description, actor_id=None, context='Process Form', *, 
         )
     )
     pid = c.lastrowid
+    stamp = utc_now().isoformat(timespec='seconds')
+    c.execute('UPDATE processes SET created_at=?, updated_at=?, submitted_at=? WHERE id=?',
+              (stamp, stamp, stamp if metadata.get('status') == 'Under Review' else None, pid))
     _sync_process_fts(pid)
     log_audit(actor_id, 'CREATE', 'process', pid, None, _get_process_row(pid), context=context, commit=False)
     record_item_event(
@@ -1631,6 +1636,7 @@ def update_process(pid, name, description, actor_id=None, context='Process Form'
         changes = {k: supplied[k] for k in fields if k in supplied and supplied[k] != before[k]}
         if not changes:
             return
+        changes['updated_at'] = utc_now().isoformat(timespec='seconds')
         assignments = ', '.join(f'{key}=?' for key in changes)
         conn.execute(f'UPDATE processes SET {assignments} WHERE id=?', (*changes.values(), pid))
         _sync_process_fts(pid)
@@ -1830,8 +1836,9 @@ def insert_knowledge_asset(title, actor_id=None, context='Knowledge Assets', ini
             now,
         )
     )
-    get_connection().commit()
     aid = c.lastrowid
+    if metadata.get('status') == 'Under Review':
+        c.execute('UPDATE knowledge_assets SET submitted_at=created_at WHERE id=?', (aid,))
     asset_type = (metadata.get('asset_type') or 'ADR').upper()
     if initialize_content:
         if asset_type == 'KA':
@@ -2531,10 +2538,10 @@ def _write_asset_transition(before, status, actor_id, context, ts):
     }
     action = {'Published': 'PUBLISH', 'Retired': 'RETIRE', 'Superseded': 'SUPERSEDE'}.get(status, 'STATUS_CHANGE')
     result = get_connection().execute(
-        'UPDATE knowledge_assets SET status=?, updated_at=?, '
+        'UPDATE knowledge_assets SET status=?, updated_at=?, submitted_at=?, '
         'has_pending_feedback=CASE WHEN ? THEN 0 ELSE has_pending_feedback END, '
         'approved_at=CASE WHEN ? THEN ? ELSE approved_at END WHERE id=? AND status=?',
-        (status, ts, submitted, status == 'Published', ts, asset_id, before['status']),
+        (status, ts, ts if submitted else None, submitted, status == 'Published', ts, asset_id, before['status']),
     )
     if result.rowcount != 1:
         raise AssetVersionConflict('The current asset state changed.')
@@ -2547,18 +2554,37 @@ def _write_asset_transition(before, status, actor_id, context, ts):
                       version=after['version'], context=context, commit=False)
 
 
+def _pending_return_comment(conn, kind, row, actor_id):
+    """Support v1 callers that recorded this reviewer's feedback immediately before the return."""
+    if not row.get('has_pending_feedback') or row.get('last_feedback_by') != actor_id:
+        return False
+    latest = conn.execute(
+        "SELECT author_actor_id,from_status,to_status,message,created_at FROM review_comments "
+        "WHERE item_type=? AND item_id=? ORDER BY id DESC LIMIT 1",
+        (kind, row['id']),
+    ).fetchone()
+    return bool(latest and latest == (actor_id, 'Under Review', 'Draft',
+                                      row.get('last_feedback_message'), row.get('last_feedback_at'))
+                and len((latest[3] or '').strip()) >= 5)
+
+
 def update_knowledge_asset_status(asset_id, status, actor_id=None, context='Knowledge Assets', *, feedback=None):
     """Review feedback and predecessor supersession commit with the status and its evidence."""
     action = {'Published': 'approve_publish', 'Under Review': 'submit_for_review',
               'Draft': 'request_changes', 'Retired': 'retire'}.get(status)
     if not action or (feedback is not None and status != 'Draft'):
         raise ValueError('Unsupported asset transition.')
-    before = _get_asset_row(asset_id)
-    if not before:
-        raise ValueError('Asset does not exist.')
-    _require_asset_action(before, actor_id, action)
     ts = utc_now().isoformat(timespec='seconds')
     with get_connection() as conn:
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        before = _get_asset_row(asset_id)
+        if not before:
+            raise ValueError('Asset does not exist.')
+        _require_asset_action(before, actor_id, action)
+        if status == 'Draft' and feedback is None and not _pending_return_comment(
+                conn, 'asset', before, actor_id):
+            raise ValueError('Requesting changes requires feedback')
         if feedback is not None:
             add_review_comment('asset', asset_id, before['status'], 'Draft', actor_id, feedback,
                                context=context, commit=False)
@@ -2770,12 +2796,12 @@ def clone_adr_asset_version(asset_id, actor_id=None, context='Knowledge Assets',
     return new_id
 
 
-def search_knowledge_assets(query_text, limit=100):
+def search_knowledge_assets(query_text, limit=100, *, visible=None):
     query = (query_text or '').strip()
     if not query:
         return []
     from data.search_terms import asset_search
-    return asset_search(get_connection(), query, limit, _fts_table_exists('knowledge_assets_search_fts'))
+    return asset_search(get_connection(), query, limit, _fts_table_exists('knowledge_assets_search_fts'), visible)
 
 
 def mark_process_reviewed(process_id, actor_id=None, context='Process Form', *, strict=False):
@@ -2948,7 +2974,7 @@ def update_process_status(process_id, status, actor_id=None, timestamp=None, con
             allowed, reason = can_request_changes_entity('Process', before, actor_id, role)
             if not allowed:
                 raise PermissionError(reason)
-            if strict and feedback is None:
+            if feedback is None and (strict or not _pending_return_comment(conn, 'process', before, actor_id)):
                 raise ValueError('Requesting changes requires feedback')
             if feedback is not None:
                 add_review_comment('process', process_id, before['status'], status, actor_id,
@@ -2956,6 +2982,8 @@ def update_process_status(process_id, status, actor_id=None, timestamp=None, con
             conn.execute('UPDATE processes SET status=? WHERE id=?', (status, process_id))
         else:
             raise ValueError('Invalid process transition')
+        conn.execute('UPDATE processes SET updated_at=?,submitted_at=? WHERE id=?',
+                     (ts, ts if status == 'Under Review' else None, process_id))
         after = _get_process_row(process_id)
         action = {'Published': 'PUBLISH', 'Retired': 'RETIRE'}.get(status, 'STATUS_CHANGE')
         summary = f"{before['status']} -> {status}"

@@ -18,7 +18,8 @@ from services.database_compat import (
     update_knowledge_asset_status,
     update_sop_content,
 )
-from governance import can_submit_asset_for_review
+from governance import can_submit_asset_for_review, can_view_process, get_current_user
+from ui_shared.forms.choices import choice_combo, governance_labels
 from policy.rbac import CLASSIFICATIONS
 from services.workflows.process_wizard import process_wizard_auto_number
 from ui_components.design_system import create_help_button
@@ -377,7 +378,7 @@ class CaptureWizardSectionMixin:
         self.wizard_draft = self._wizard_blank_draft()
         self._wizard_current_step = 1
         self._wizard_dirty = False
-        self._wizard_selectors_loaded = getattr(self, '_wizard_selectors_loaded', None) or {'processes': False, 'actors': False}
+        self._wizard_selectors_loaded = {'processes': False, 'actors': False}
         self.wizard_steps = [
             self.tr('model.capture_wizard.step.1', default='1) Choose type'),
             self.tr('model.capture_wizard.step.2', default='2) Title + classification'),
@@ -539,7 +540,7 @@ class CaptureWizardSectionMixin:
                 help_key='wizard.v2.help.capture.classification',
                 help_default='Information sensitivity. Public (anyone), Internal (staff only), Confidential (specific groups), Restricted (highest security)',
             ).grid(row=2, column=0, sticky='e', padx=(0, 8), pady=4)
-            ttk.Combobox(f, textvariable=self.wz_class, state='readonly', values=CLASSIFICATIONS).grid(row=2, column=1, sticky='w', pady=4)
+            choice_combo(f, self.wz_class, governance_labels(CLASSIFICATIONS, self.tr)).grid(row=2, column=1, sticky='w', pady=4)
 
             ttk.Label(f, text=self.tr('model.capture_wizard.field.access_group', default='Access Group')).grid(row=3, column=0, sticky='e', padx=(0, 8), pady=4)
             ttk.Combobox(f, textvariable=self.wz_group, state='readonly', values=group_values).grid(row=3, column=1, sticky='w', pady=4)
@@ -553,7 +554,11 @@ class CaptureWizardSectionMixin:
 
         elif step == 3:
             if not self._wizard_selectors_loaded['processes']:
-                self._wizard_process_values = [''] + [f"{p['id']}: {p['name']}" for p in get_process_catalog()]
+                actor, role = get_current_user(self)
+                self._wizard_process_values = [''] + [
+                    f"{p['id']}: {p['name']}" for p in get_process_catalog()
+                    if can_view_process(p, actor, role)[0]
+                ]
                 self._wizard_selectors_loaded['processes'] = True
             self.wz_process = tk.StringVar(value=d['process'])
             self.wz_process.trace_add('write', lambda *_: self._mark_capture_wizard_dirty())

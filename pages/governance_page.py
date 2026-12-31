@@ -960,7 +960,8 @@ class GovernancePageMixin:
         allowed, reason, reason_code = self._mark_reviewed_permission(kind, entity)
         self._log_review_action_execute(self.current_user_actor_id, kind, row['id'], allowed, reason_code)
         if not allowed:
-            return messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Mark Reviewed', reason))
+            return messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text(
+                    self._gov_t('action.mark_reviewed', default='Mark Reviewed'), reason, self.tr))
         if row['type'] == 'Process':
             mark_process_reviewed(row['id'], actor_id=self.current_user_actor_id, context='Governance Queue')
         else:
@@ -1202,7 +1203,8 @@ class GovernancePageMixin:
         allowed, reason, reason_code = self._mark_reviewed_permission(kind, entity)
         self._log_review_action_execute(self.current_user_actor_id, kind, row['id'], allowed, reason_code)
         if not allowed:
-            return messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Mark Reviewed', reason))
+            return messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text(
+                    self._gov_t('action.mark_reviewed', default='Mark Reviewed'), reason, self.tr))
         if row['type'] == 'Process':
             mark_process_reviewed(row['id'], actor_id=self.current_user_actor_id, context='Review Calendar')
         else:
@@ -1252,11 +1254,11 @@ class GovernancePageMixin:
             if not self.can_navigate_to('Model', 'Process Form'):
                 process = get_process_by_id(pid)
                 if not process:
-                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), item_missing_text('Process', pid))
+                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), item_missing_text(self._gov_t('option.process', default='Process'), pid, self.tr))
                     return
                 can_view, reason = can_view_process(process, self.current_user_actor_id, self._current_user_role())
                 if not can_view:
-                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), access_denied_text(reason))
+                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), access_denied_text(reason, self.tr))
                     return
                 self.open_process_read_view(pid)
                 return
@@ -1278,11 +1280,11 @@ class GovernancePageMixin:
             if not self.can_navigate_to('Model', 'Knowledge Assets'):
                 asset = get_knowledge_asset(aid)
                 if not asset:
-                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), item_missing_text('Asset', aid))
+                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), item_missing_text(self._gov_t('option.asset', default='Asset'), aid, self.tr))
                     return
                 can_view, reason = can_view_asset(asset, self.current_user_actor_id, self._current_user_role())
                 if not can_view:
-                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), access_denied_text(reason))
+                    messagebox.showwarning(self._gov_t('dialog.open_title', default='Open'), access_denied_text(reason, self.tr))
                     return
                 self.open_asset_read_view(aid)
                 return
@@ -1307,7 +1309,8 @@ class GovernancePageMixin:
                 return
             allowed, reason = explain_approve_publish(process, self._current_user_role(), actor_id=self.current_user_actor_id)
             if not allowed:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Approve Publish', reason))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text(
+                    self._gov_t('action.approve_publish', default='Approve Publish'), reason, self.tr))
                 return
             try:
                 update_process_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='Governance Queue')
@@ -1323,7 +1326,8 @@ class GovernancePageMixin:
                 return
             allowed, reason = can_publish_asset(asset, self.current_user_actor_id, self._current_user_role())
             if not allowed:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Approve Publish', reason))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text(
+                    self._gov_t('action.approve_publish', default='Approve Publish'), reason, self.tr))
                 return
             try:
                 update_knowledge_asset_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='Governance Queue')
@@ -1344,7 +1348,8 @@ class GovernancePageMixin:
                 return
             allowed, deny_reason = can_request_changes_entity('Process', process, self.current_user_actor_id, self._current_user_role())
             if not allowed:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Request Changes', deny_reason))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text(
+                    self._gov_t('action.request_changes', default='Request Changes'), deny_reason, self.tr))
                 return
             try:
                 update_process_status(row['id'], 'Draft', actor_id=self.current_user_actor_id, context='Governance Queue', feedback=note)
@@ -1360,7 +1365,8 @@ class GovernancePageMixin:
                 return
             allowed, deny_reason = can_request_changes_entity(row['type'], asset, self.current_user_actor_id, self._current_user_role())
             if not allowed:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Request Changes', deny_reason))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text(
+                    self._gov_t('action.request_changes', default='Request Changes'), deny_reason, self.tr))
                 return
             update_knowledge_asset_status(row['id'], 'Draft', actor_id=self.current_user_actor_id,
                                           context='Governance Queue', feedback=note)

@@ -4,6 +4,7 @@ from tkinter import ttk
 from database import get_all_departments, get_all_institutions, get_departments_by_institution
 from data.repositories.task_repo import get_access_groups, get_all_employees
 from policy.rbac import CLASSIFICATIONS
+from ui_shared.forms.choices import choice_combo, governance_labels
 
 
 DEFAULT_REVIEW_FREQ_OPTIONS = ['1', '3', '6', '12']
@@ -123,7 +124,7 @@ def build_process_governance_fields(parent, options, initial_values, callbacks):
     if include_status:
         _label_cell(row, 'process.field.status', 'Status:', top_pad=True)
         status_var = tk.StringVar(value=initial_values.get('status', 'Draft'))
-        status_combo = ttk.Combobox(parent, textvariable=status_var, values=initial_values.get('status_values', []), state='readonly')
+        status_combo = choice_combo(parent, status_var, governance_labels(initial_values.get('status_values', []), t))
         status_combo.grid(row=row, column=1, sticky='ew', padx=(0, 10), pady=(10, 6))
         if callbacks.get('on_status_change'):
             status_combo.bind('<<ComboboxSelected>>', callbacks['on_status_change'])
@@ -198,7 +199,7 @@ def build_process_governance_fields(parent, options, initial_values, callbacks):
 
     _label_cell(row, 'process.field.classification', 'Classification:', help_field_key='classification')
     classification_var = tk.StringVar(value=initial_values.get('classification', 'Internal'))
-    classification_combo = ttk.Combobox(parent, textvariable=classification_var, values=options['classifications'], state='readonly')
+    classification_combo = choice_combo(parent, classification_var, governance_labels(options['classifications'], t))
     classification_combo.grid(row=row, column=1, sticky='ew', padx=(0, 10), pady=6)
     row += 1
 

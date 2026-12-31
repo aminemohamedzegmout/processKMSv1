@@ -67,6 +67,7 @@ class SearchView(SearchPageMixin):
         self._get_search_process_catalog = Mock()
         self._render_preview_empty = self._hide_feedback_toast = Mock()
         self._populate_treeview = self._show_results_state = Mock()
+        self._show_no_results_state = Mock()
         self._summary_label = self.feedback_row = self.search_results_summary_var = Mock()
         self.search_type_filter_var = SimpleNamespace(get=lambda:self.tr('search.v2.filter.type.checklists'))
         self.search_status_filter_var = SimpleNamespace(get=lambda:self.tr('search.v2.filter.status.published'))
@@ -80,9 +81,13 @@ def test_type_filter_and_permission_parity(corpus,lang):
     for actor,expected in [(member,True),(nonmember,False)]:
         page = SearchView(actor,lang)
         page.do_ask()
-        assert len(page._search_filter_cache)==12
-        assert all(row['can_view']==expected for row in page._search_filter_cache)
-        assert [(row['result_type'],row['version']) for row in page.rows]==[('CHECKLIST','v1.0')]
+        assert len(page._search_filter_cache) == (12 if expected else 0)
+        assert len(page.last_search_results) == (12 if expected else 0)
+        assert all(row['can_view'] for row in page._search_filter_cache)
+        assert [(row['result_type'],row['version']) for row in page.rows] == (
+            [('CHECKLIST','v1.0')] if expected else [])
+        if not expected:
+            page._show_no_results_state.assert_called_once_with('commonword')
 
 
 def test_governance_filter_roundtrip():

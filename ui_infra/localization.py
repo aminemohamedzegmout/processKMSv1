@@ -29,6 +29,27 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.ka.dialog.successor_exists': 'This asset already has a successor. Open that version to continue.',
         'model.ka.dialog.version_conflict': 'This version cannot be published because its predecessor is no longer current.',
         'model.ka.dialog.linked_impact': 'Resolve the linked impact review before deleting this asset.',
+        'governance.option.public': 'Public',
+        'governance.option.none': 'None',
+        'governance.option.asset': 'Asset',
+        'governance.reason.status': 'The current status is {status}.',
+        'governance.reason.role': 'Your role does not permit this action.',
+        'governance.reason.assignment': 'This item requires its assigned reviewer.',
+        'governance.reason.metadata': 'Complete the owner, reviewer and effective date before publication.',
+        'governance.reason.group': 'Membership of the required access group is needed.',
+        'governance.reason.owner': 'This action requires the owning editor or an administrator.',
+        'governance.reason.retire': 'Only an administrator can retire this item.',
+        'governance.periodic.assigned': 'Assigned periodic reviewer: {name}. {reason}',
+        'governance.periodic.entity_not_found': 'Selected item could not be loaded.',
+        'governance.periodic.not_visible_to_actor': 'You do not have visibility for this item.',
+        'governance.periodic.status_not_published': 'Mark Reviewed requires Published status.',
+        'governance.periodic.next_review_date_missing': 'Mark Reviewed requires a next review date.',
+        'governance.periodic.assigned_validator_missing': 'Mark Reviewed requires an assigned periodic reviewer.',
+        'governance.periodic.viewer_cannot_mark_reviewed': 'Viewer role cannot mark items reviewed.',
+        'governance.periodic.admin_override': 'Enabled: Admin override is active.',
+        'governance.periodic.assigned_validator_is_different_actor': 'You are not the assigned reviewer for this item.',
+        'governance.periodic.role_not_allowed_for_mark_reviewed': 'Your role is not allowed to mark reviewed.',
+        'governance.periodic.assigned_validator_match': 'Enabled: you are the assigned periodic reviewer.',
         'governance.option.process': 'Process',
         'governance.option.all': 'All',
         'governance.option.internal': 'Internal',
@@ -1432,7 +1453,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'user_guide.v2.glossary.term.knowledge_audit.name': 'Knowledge Audit',
         'user_guide.v2.glossary.term.knowledge_audit.def': 'The diagnostic engine that assesses the health of the knowledge system across multiple dimensions (Coverage / Reviews / Dependencies / Search / Governance).',
         'user_guide.v2.glossary.term.knowledge_health_score.name': 'Knowledge Health Score',
-        'user_guide.v2.glossary.term.knowledge_health_score.def': 'A heuristic score of 0 to 100 points. It deducts 5 per process with a coverage gap, 5 per overdue item and 3 per governance finding.',
+        'user_guide.v2.glossary.term.knowledge_health_score.def': 'A heuristic score of 0 to 100 points. It deducts 5 per process with a coverage gap, 5 per overdue or unscheduled item and 3 per record with governance findings.',
         'user_guide.v2.glossary.term.coverage_gap.name': 'Coverage Gap',
         'user_guide.v2.glossary.term.coverage_gap.def': 'A process lacking a Knowledge Article or Decision Record. Indicates documentation debt.',
         'user_guide.v2.glossary.term.dependency_risk.name': 'Dependency Risk',
@@ -1848,6 +1869,16 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.process.dialog.review_timestamp_updated': 'Review timestamp updated.',
         'model.process.dialog.workflow_title': 'Workflow',
         'impact.title': 'Procedure impact reviews',
+        'impact.inbox': 'Corrections ({count})',
+        'impact.owner': 'My requested corrections',
+        'impact.owner_hint': 'Open the affected item. Edit its draft or create a new version, correct the content and update the procedure link. Submit for approval. The reviewer will verify the published correction.',
+        'impact.waiting': 'Verification requires edited, approved content linked to the replacement procedure.',
+        'impact.withdrawn': 'The procedure was retired. Remove its link and publish the corrected content before verification.',
+        'impact.correction': 'Approved correction #{id} · {version}',
+        'impact.open_correction': 'Open correction',
+        'impact.deleted': 'Deleted asset #{id}',
+        'impact.request': 'Requested change',
+        'impact.legacy': 'Earlier manual decision without a recorded correction ID.',
         'impact.button': 'Impact reviews ({count})',
         'impact.hint': 'Review each asset affected by a procedure revision or retirement. Keep a historical link with a reason, or request a revision and verify it after checking the new content. This decision does not edit or republish the asset.',
         'impact.asset': 'Knowledge asset',
@@ -2001,7 +2032,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'search.v2.help.icon': '?',
         'search.v2.help.tooltip': 'How search works',
         'search.v2.help.title': 'How search works',
-        'search.v2.help.body': "Search uses keyword matching across:\n\n  • Process names and descriptions\n  • Knowledge asset titles and content\n  • Tags and categories\n\nTips:\n  • Use simple keywords (e.g., 'onboarding' rather than 'how do I onboard')\n  • Try synonyms if you don't find what you need\n  • Use filters to narrow results by type or status\n  • Items you don't have access to are marked with \U0001f512",
+        'search.v2.help.body': "Search uses keyword matching across:\n\n  • Process names and descriptions\n  • Knowledge asset titles and content\n  • Tags and categories\n\nTips:\n  • Use simple keywords (e.g., 'onboarding' rather than 'how do I onboard')\n  • Try synonyms if you don't find what you need\n  • Use filters to narrow results by type or status\n  • Only items you can view appear in the results.",
         'search.v2.help.close': 'Close',
         'search.v2.search.placeholder': "Try: 'tax calculation', 'onboarding process', 'incident response'",
         'search.v2.search.button': '\U0001f50d  Ask',
@@ -2151,7 +2182,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.reco.slow_topics_one': 'Investigate slow retrieval for {count} frequent query.',
         'knowledge_audit.card.review.detail': 'Overdue {overdue} · Missing date {dates} · Missing validator {validators}',
         'knowledge_audit.audit.health.unavailable': 'No score available. The selection contains no published process.',
-        'knowledge_audit.audit.health.details': '{day} · H = max(0, 100 − 5C − 5O − 3G)\nC (coverage gaps) = {c} · O (overdue) = {o} · G (governance) = {g}\nHeuristic points. See the help for limits and exclusions.',
+        'knowledge_audit.audit.health.details': '{day} · H = max(0, 100 − 5C − 5O − 5S − 3G)\nC (coverage gaps) = {c} · O (overdue) = {o} · S (unscheduled) = {s} · G (affected records) = {g}\nHeuristic points. See the help for limits and exclusions.',
         'knowledge_audit.filters.all': 'All',
         'knowledge_audit.filters.global': 'Global',
         'knowledge_audit.column.pid': 'PID',
@@ -3331,8 +3362,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.ka.untitled': 'Untitled {type}',
         'model.ka.reason.draft_enabled': 'Enabled in unsaved Decision Record draft session.',
         'model.ka.reason.draft_disabled': 'Disabled: Admin/Editor required.',
-        'model.ka.reason.retire_enabled': 'Enabled for Published + Admin/Reviewer.',
-        'model.ka.reason.retire_disabled': 'Disabled: requires Published and Admin/Reviewer.',
+        'model.ka.reason.retire_enabled': 'An administrator can retire this asset.',
+        'model.ka.reason.retire_disabled': 'Only an administrator can retire a published or superseded asset.',
         'model.ka.reason.dispose_enabled': 'Record disposal (Admin + Retired required).',
         'model.ka.reason.dispose_disabled': 'Disabled: Admin + Retired asset required.',
         'model.ka.reason.delete_enabled': 'Enabled: delete draft asset.',
@@ -3628,14 +3659,14 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         ),
         'knowledge_audit.v2.help.health_score.title': 'About the Knowledge Health Score',
         'knowledge_audit.v2.help.health_score.body': (
-            'H = max(0, 100 − 5C − 5O − 3G) points.\n'
+            'H = max(0, 100 − 5C − 5O − 5S − 3G) points.\n'
             'C counts published processes missing a published article or decision record. Each process counts once.\n'
             'O counts published items whose next review date is before the reference day.\n'
-            'G counts governance findings, including incomplete metadata, invalid links, ageing drafts and reviews, and repeated returns still open. A record may have several findings.\n'
+            'S counts published items without a valid review date. G counts each record with governance findings once. All findings remain listed. Drafts use the last update (over 30 days). Reviews use the last submission (over 14 days). Unknown dates are never guessed.\n'
             '\n'
             'Five points give immediate coverage and overdue issues greater priority than other governance findings (three points). These fixed weights are uncalibrated. Counts depend on the number of records and the filters. Avoid comparisons across organisations or claims of maturity.\n'
             '\n'
-            'Review gaps include missing dates and validators. Only overdue reviews count towards O. A missing validator also triggers a metadata finding in G. Dependencies, search findings and missing dates contribute no direct penalty.\n'
+            'A missing validator contributes to G. Upcoming reviews are advisory. Overdue and unscheduled items carry the same penalty so that deleting a date cannot improve the score.\n'
             '\n'
             'Green starts at 80 points and amber at 60. Below 60 is red. Without a published process the score is unavailable.'
         ),
@@ -5968,6 +5999,27 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.ka.dialog.successor_exists': 'Cette fiche a déjà une version suivante. Ouvrez cette version pour continuer.',
         'model.ka.dialog.version_conflict': 'La publication est impossible car la version précédente n’est plus en vigueur.',
         'model.ka.dialog.linked_impact': 'Terminez l’analyse d’impact associée avant de supprimer cette fiche.',
+        'governance.option.public': 'Public',
+        'governance.option.none': 'Aucun',
+        'governance.option.asset': 'Actif',
+        'governance.reason.status': 'Le statut actuel est « {status} ».',
+        'governance.reason.role': 'Votre rôle ne permet pas cette action.',
+        'governance.reason.assignment': 'Cette action est réservée au relecteur désigné.',
+        'governance.reason.metadata': 'Renseignez le propriétaire, le relecteur et la date d’effet avant la publication.',
+        'governance.reason.group': 'Vous devez appartenir au groupe d’accès requis.',
+        'governance.reason.owner': 'Seul l’éditeur propriétaire ou un administrateur peut effectuer cette action.',
+        'governance.reason.retire': 'Seul un administrateur peut retirer cet élément.',
+        'governance.periodic.assigned': 'Relecteur périodique désigné : {name}. {reason}',
+        'governance.periodic.entity_not_found': 'Impossible de charger l’élément sélectionné.',
+        'governance.periodic.not_visible_to_actor': 'Vous ne pouvez pas consulter cet élément.',
+        'governance.periodic.status_not_published': 'Seul un élément publié peut être marqué comme revu.',
+        'governance.periodic.next_review_date_missing': 'Renseignez la prochaine date de revue.',
+        'governance.periodic.assigned_validator_missing': 'Désignez un relecteur périodique.',
+        'governance.periodic.viewer_cannot_mark_reviewed': 'Un lecteur ne peut pas marquer un élément comme revu.',
+        'governance.periodic.admin_override': 'L’administrateur peut effectuer cette action.',
+        'governance.periodic.assigned_validator_is_different_actor': 'Vous n’êtes pas le relecteur désigné pour cet élément.',
+        'governance.periodic.role_not_allowed_for_mark_reviewed': 'Votre rôle ne permet pas de marquer cet élément comme revu.',
+        'governance.periodic.assigned_validator_match': 'Vous êtes le relecteur périodique désigné.',
         'governance.option.process': 'Processus',
         'governance.option.all': 'Tous',
         'governance.option.internal': 'Interne',
@@ -6966,8 +7018,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'task_editor.validation.label_required': 'Le libellé de la tâche est requis.',
         'task_editor.validation.access_group_required': "Le groupe d'accès est requis pour Confidentiel/Restreint.",
         'common.msg.action_unavailable': "Cette action n'est pas disponible actuellement.",
-        'common.msg.action_unavailable_with_name': "{action} n'est pas disponible. {detail}",
-        'common.msg.stale_action': "{action} n'est plus disponible car cet élément a changé. Actualisez et réessayez.",
+        'common.msg.action_unavailable_with_name': 'L’action « {action} » est indisponible. {detail}',
+        'common.msg.stale_action': 'L’action « {action} » est indisponible car cet élément a changé. Actualisez et réessayez.',
         'common.msg.item_missing': "{kind} #{entity_id} n'est plus disponible. Actualisez et réessayez.",
         'common.msg.access_denied_detail': "Vous n'avez pas accès à cet élément.",
         'common.msg.access_denied': 'Accès refusé. {detail}',
@@ -7379,7 +7431,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'user_guide.v2.glossary.term.knowledge_audit.name': 'Audit des connaissances',
         'user_guide.v2.glossary.term.knowledge_audit.def': "Le moteur de diagnostic qui évalue la santé du système de connaissances selon plusieurs dimensions (Couverture / Revues / Dépendances / Recherche / Gouvernance).",
         'user_guide.v2.glossary.term.knowledge_health_score.name': 'Score de santé des connaissances',
-        'user_guide.v2.glossary.term.knowledge_health_score.def': 'Score heuristique de 0 à 100 points. Pénalités de 5 par processus insuffisamment couvert, 5 par retard et 3 par anomalie de gouvernance.',
+        'user_guide.v2.glossary.term.knowledge_health_score.def': 'Score heuristique de 0 à 100 points. Pénalités de 5 par processus insuffisamment couvert, 5 par revue en retard ou sans date et 3 par élément présentant une anomalie de gouvernance.',
         'user_guide.v2.glossary.term.coverage_gap.name': 'Écart de couverture',
         'user_guide.v2.glossary.term.coverage_gap.def': "Un processus dépourvu d'Article de connaissance ou de Fiche de décision. Indique une dette documentaire.",
         'user_guide.v2.glossary.term.dependency_risk.name': 'Risque de dépendance',
@@ -7800,6 +7852,16 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.process.dialog.review_timestamp_updated': 'Horodatage de revue mis à jour.',
         'model.process.dialog.workflow_title': 'Workflow',
         'impact.title': 'Analyse des impacts',
+        'impact.inbox': 'Corrections ({count})',
+        'impact.owner': 'Mes corrections demandées',
+        'impact.owner_hint': 'Ouvrez la fiche concernée. Modifiez le brouillon ou créez une nouvelle version, corrigez le contenu et actualisez le lien avec la procédure. Soumettez la fiche pour approbation. Le réviseur vérifiera la correction publiée.',
+        'impact.waiting': 'La vérification exige un contenu corrigé et approuvé, lié à la procédure de remplacement.',
+        'impact.withdrawn': 'La procédure a été retirée. Supprimez le lien et publiez le contenu corrigé avant vérification.',
+        'impact.correction': 'Correction approuvée n° {id} · {version}',
+        'impact.open_correction': 'Ouvrir la correction',
+        'impact.deleted': 'Fiche supprimée n° {id}',
+        'impact.request': 'Modification demandée',
+        'impact.legacy': 'Décision manuelle antérieure sans identifiant de correction enregistré.',
         'impact.button': 'Analyses d’impact ({count})',
         'impact.hint': 'Examinez chaque fiche concernée par une révision ou un retrait. Justifiez le maintien du lien historique ou demandez une révision et vérifiez ensuite le nouveau contenu. Cette décision ne modifie pas la fiche et ne la republie pas.',
         'impact.asset': 'Fiche de connaissance',
@@ -7953,7 +8015,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'search.v2.help.icon': '?',
         'search.v2.help.tooltip': 'Comment fonctionne la recherche',
         'search.v2.help.title': 'Comment fonctionne la recherche',
-        'search.v2.help.body': "La recherche utilise une correspondance par mots-clés sur :\n\n  • Les noms et descriptions des processus\n  • Les titres et contenus des actifs de connaissance\n  • Les étiquettes et catégories\n\nAstuces :\n  • Utilisez des mots-clés simples (ex. « intégration » plutôt que « comment intégrer »)\n  • Essayez des synonymes si vous ne trouvez pas\n  • Utilisez les filtres pour affiner par type ou statut\n  • Les éléments auxquels vous n’avez pas accès sont marqués \U0001f512",
+        'search.v2.help.body': "La recherche utilise une correspondance par mots-clés sur :\n\n  • Les noms et descriptions des processus\n  • Les titres et contenus des actifs de connaissance\n  • Les étiquettes et catégories\n\nAstuces :\n  • Utilisez des mots-clés simples (ex. « intégration » plutôt que « comment intégrer »)\n  • Essayez des synonymes si vous ne trouvez pas\n  • Utilisez les filtres pour affiner par type ou statut\n  • Seuls les éléments que vous pouvez consulter apparaissent dans les résultats.",
         'search.v2.help.close': 'Fermer',
         'search.v2.search.placeholder': "Essayez : « calcul taxes », « processus d’intégration », « réponse incident »",
         'search.v2.search.button': '\U0001f50d  Rechercher',
@@ -7965,8 +8027,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'search.v2.filter.type.knowledge_articles': 'Articles de connaissance',
         'search.v2.filter.type.decision_records': 'Fiches de décision',
         'search.v2.filter.type.procedures': 'Procédures',
-        'search.v2.filter.type.faqs': 'FAQs',
-        'search.v2.filter.type.checklists': 'Checklists',
+        'search.v2.filter.type.faqs': 'FAQ',
+        'search.v2.filter.type.checklists': 'Listes de contrôle',
         'search.v2.filter.type.lessons_learned': 'Leçons apprises',
         'search.v2.filter.status.all': 'Tous les statuts',
         'search.v2.filter.status.published': 'Publié',
@@ -8103,7 +8165,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'knowledge_audit.audit.reco.slow_topics_one': 'Analyser la lenteur de recherche pour {count} requête fréquente.',
         'knowledge_audit.card.review.detail': 'Retards {overdue} · Sans date {dates} · Sans validateur {validators}',
         'knowledge_audit.audit.health.unavailable': 'Score indisponible. La sélection ne contient aucun processus publié.',
-        'knowledge_audit.audit.health.details': '{day} · H = max(0, 100 − 5C − 5O − 3G)\nC (couverture) = {c} · O (retards) = {o} · G (gouvernance) = {g}\nScore heuristique. Les limites et exclusions figurent dans l’aide.',
+        'knowledge_audit.audit.health.details': '{day} · H = max(0, 100 − 5C − 5O − 5S − 3G)\nC (couverture) = {c} · O (retards) = {o} · S (sans date) = {s} · G (éléments concernés) = {g}\nScore heuristique. Les limites et exclusions figurent dans l’aide.',
         'knowledge_audit.filters.all': 'Tous',
         'knowledge_audit.filters.global': 'Global',
         'knowledge_audit.column.pid': 'ID du processus',
@@ -9292,8 +9354,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         'model.ka.untitled': '{type} sans titre',
         'model.ka.reason.draft_enabled': 'Activé pour une session de brouillon de fiche de décision non enregistrée.',
         'model.ka.reason.draft_disabled': 'Désactivé : Administrateur/Éditeur requis.',
-        'model.ka.reason.retire_enabled': 'Activé pour Publié + Administrateur/Relecteur.',
-        'model.ka.reason.retire_disabled': 'Désactivé : nécessite Publié et Administrateur/Relecteur.',
+        'model.ka.reason.retire_enabled': 'Un administrateur peut retirer cet actif.',
+        'model.ka.reason.retire_disabled': 'Seul un administrateur peut retirer un actif publié ou remplacé.',
         'model.ka.reason.dispose_enabled': 'Enregistrer la disposition (Admin + Retiré requis).',
         'model.ka.reason.dispose_disabled': 'Désactivé : Admin + actif retiré requis.',
         'model.ka.reason.delete_enabled': 'Activé : supprimer le brouillon.',
@@ -9589,14 +9651,14 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         ),
         'knowledge_audit.v2.help.health_score.title': 'À propos du score de santé des connaissances',
         'knowledge_audit.v2.help.health_score.body': (
-            'H = max(0, 100 − 5C − 5O − 3G) points.\n'
+            'H = max(0, 100 − 5C − 5O − 5S − 3G) points.\n'
             'C dénombre les processus publiés sans article ou fiche de décision publié. Chaque processus compte une fois.\n'
             'O dénombre les éléments publiés dont la date de revue précède le jour de référence.\n'
-            'G dénombre les anomalies de gouvernance, notamment les métadonnées incomplètes, les liens invalides, les brouillons et revues anciens et les retours répétés encore ouverts. Un élément peut cumuler plusieurs anomalies.\n'
+            'S dénombre les éléments publiés sans date de revue valide. G compte une seule fois chaque élément présentant des anomalies de gouvernance. Le détail conserve toutes les anomalies. Les délais partent de la dernière modification du brouillon (plus de 30 jours) ou de la dernière soumission (plus de 14 jours).\n'
             '\n'
             'La couverture et les retards reçoivent une priorité supérieure (cinq points) aux autres anomalies de gouvernance (trois points). Ces poids fixes ne sont pas étalonnés. Les résultats dépendent du volume et des filtres. Éviter les comparaisons entre organismes et toute conclusion sur la maturité.\n'
             '\n'
-            'Les lacunes de revue incluent les dates et validateurs manquants. Seuls les retards entrent dans O. Un validateur manquant entraîne aussi un défaut de métadonnées dans G. Les dépendances, les recherches et les dates manquantes restent sans pénalité directe.\n'
+            'Un validateur manquant contribue à G. Les échéances proches sont indicatives. Les éléments sans date et ceux en retard ont le même poids pour éviter que la suppression d’une date améliore le score.\n'
             '\n'
             'Le vert commence à 80 points et l’orange à 60. En dessous de 60, le score est rouge. Sans processus publié, le score est indisponible.'
         ),

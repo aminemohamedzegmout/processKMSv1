@@ -1,6 +1,6 @@
-"""Copy a trusted v1.0.0 database to a NEW profile. Close the old app first.
+"""Copy a trusted v1.0.0 or v1.1.0 database to a NEW profile. Close the old app first.
 
-Run before launching v1.1, using python -m scripts.import_v1 /path/to/processkms.db.
+Run before launching v1.1.1, using python -m scripts.import_v1 /path/to/processkms.db.
 Opening the new app will migrate only the copy. The old database is read-only.
 """
 import argparse
@@ -22,8 +22,13 @@ def copy_profile(source: Path, destination: Path):
         old.execute('PRAGMA query_only=ON')
         tables = {r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         required = {'actors', 'processes', 'knowledge_assets', 'tasks', 'review_comments', 'audit_log'}
-        if not required.issubset(tables) or 'actor_credentials' in tables:
-            raise ValueError('Expected a ProcessKMS v1.0.0 database')
+        if not required.issubset(tables):
+            raise ValueError('Expected a ProcessKMS v1.0.0 or v1.1.0 database')
+        if 'actor_credentials' in tables:
+            impacts = {r[1] for r in old.execute('PRAGMA table_info(process_impact_reviews)')}
+            if 'target_process_id' not in impacts or 'submitted_at' in {
+                    r[1] for r in old.execute('PRAGMA table_info(knowledge_assets)')}:
+                raise ValueError('Expected a ProcessKMS v1.1.0 database')
         if not old.execute("SELECT 1 FROM actors WHERE upper(role)='ADMIN'").fetchone():
             raise ValueError('No administrator found in the source database')
         destination.parent.mkdir(parents=True,mode=0o700,exist_ok=True)

@@ -72,6 +72,7 @@ from ui_shared.shared_ui import (
 from ui_components.task_editor_dialog import open_task_editor
 from ui_components.scrollable_frame import ScrollableFrame
 from devtools.perf import timed
+from ui_infra.interaction_messages import policy_reason_text
 from ui_infra.ui_safe import safe_configure, safe_set_var, widget_exists
 
 
@@ -1704,7 +1705,7 @@ class ProcessFormSectionMixin:
         can_publish_now, publish_reason = explain_approve_publish(process, role, actor_id=actor_id)
         missing_publish_fields = self._missing_publish_fields()
         if not can_publish_now and missing_publish_fields:
-            publish_reason = f"Disabled: missing fields: {', '.join(missing_publish_fields)}."
+            publish_reason = self.tr('governance.reason.metadata', default='Complete the owner, reviewer and effective date before publication.')
         can_new_version, new_version_reason = explain_create_new_version(process, role, actor_id=actor_id)
         can_delete_now, delete_reason = explain_delete_process(process, role, actor_id=actor_id)
         has_selected_process = self.selected_process_id is not None
@@ -1741,7 +1742,8 @@ class ProcessFormSectionMixin:
             pass
 
         safe_configure(self.cb_status, state='disabled')
-        for w in (self.e_name, self.cb_owner, self.cb_validator, self.e_effective, self.e_review_freq, self.cb_process_institution, self.cb_process_department, self.cb_process_classification, self.cb_process_access_group):
+        safe_configure(self.cb_process_classification, state='readonly' if (can_view and can_edit) else 'disabled')
+        for w in (self.e_name, self.cb_owner, self.cb_validator, self.e_effective, self.e_review_freq, self.cb_process_institution, self.cb_process_department, self.cb_process_access_group):
             safe_configure(w, state='normal' if (can_view and can_edit) else 'disabled')
 
         self._set_button_state(self.btn_save, can_edit, edit_reason)
@@ -1769,7 +1771,9 @@ class ProcessFormSectionMixin:
         if has_selected_process:
             can_mark_reviewed, reviewed_reason, _reviewed_code = self._mark_reviewed_permission('Process', process)
         self._set_button_state(self.btn_mark_reviewed, can_mark_reviewed, reviewed_reason)
-        self._set_button_state(self.btn_retire, has_selected_process and can_view and can_retire, retire_reason)
+        retire_enabled = has_selected_process and can_view and can_retire
+        self._set_button_state(self.btn_retire, retire_enabled, retire_reason)
+        self.btn_retire.configure(state='normal' if retire_enabled else 'disabled')
         self._set_button_state(getattr(self, 'btn_request_access', None), not can_view, view_reason)
         safe_set_var(self.action_help_var, self.tr('model.process.action_help_hint', default="Action help: hover any button to see why it's enabled/disabled."))
         self._update_status_badge(process, role)
@@ -1791,19 +1795,10 @@ class ProcessFormSectionMixin:
 
     def _mark_reviewed_reason_text(self, row, reason):
         assigned = self._actor_name_by_id((row or {}).get('validator_actor_id'))
-        base = {
-            'entity_not_found': 'Selected item could not be loaded.',
-            'not_visible_to_actor': 'You do not have visibility for this item.',
-            'status_not_published': 'Mark Reviewed requires Published status.',
-            'next_review_date_missing': 'Mark Reviewed requires a next review date.',
-            'assigned_validator_missing': 'Mark Reviewed requires an assigned periodic reviewer.',
-            'viewer_cannot_mark_reviewed': 'Viewer role cannot mark items reviewed.',
-            'admin_override': 'Enabled: Admin override is active.',
-            'assigned_validator_is_different_actor': 'You are not the assigned reviewer for this item.',
-            'role_not_allowed_for_mark_reviewed': 'Your role is not allowed to mark reviewed.',
-            'assigned_validator_match': 'Enabled: you are the assigned periodic reviewer.',
-        }.get(reason, reason or 'Action unavailable.')
-        return f"Assigned periodic reviewer: {assigned}. {base}"
+        reason = reason or self.tr('common.msg.action_unavailable')
+        base = self.tr('governance.periodic.' + reason, default=policy_reason_text(reason, self.tr))
+        return self.tr('governance.periodic.assigned', default='Assigned periodic reviewer: {name}. {reason}',
+                       name=assigned, reason=base)
 
     def _mark_reviewed_permission(self, entity_kind, row):
         role = self._current_user_role()
@@ -1827,7 +1822,7 @@ class ProcessFormSectionMixin:
         self._set_button_state(button, True, '')
 
     def _on_guarded_blocked(self, reason):
-        message = reason or 'This action is unavailable right now.'
+        message = policy_reason_text(reason, self.tr) or self.tr('common.msg.action_unavailable')
         self.action_help_var.set(message)
         try:
             self.bell()
@@ -1841,6 +1836,8 @@ class ProcessFormSectionMixin:
     def _set_button_state(self, button, enabled, reason):
         if button is None:
             return
+        if not enabled:
+            reason = policy_reason_text(reason, self.tr)
         guarded = self._guarded_actions.get(button)
         if guarded:
             guarded['enabled'] = enabled
@@ -2183,9 +2180,10 @@ class ProcessFormSectionMixin:
         if not widget_exists(button):
             return
         actor_id, role = get_current_user(self)
-        if role in ('Admin', 'Reviewer'):
+        if role in ('Admin', 'Reviewer', 'Editor'):
             count = len(list_impact_reviews(actor_id))
-            button.configure(text=self.tr('impact.button', count=count))
+            key = 'impact.inbox' if role == 'Editor' else 'impact.button'
+            button.configure(text=self.tr(key, count=count))
             button.grid()
         else:
             button.grid_remove()

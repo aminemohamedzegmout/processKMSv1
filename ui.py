@@ -121,7 +121,6 @@ from services.process_service import (
     get_interactions_by_process,
     get_process,
     get_process_by_id,
-    get_process_catalog,
     get_process_name,
     get_tasks_by_process,
     insert_process,
@@ -339,6 +338,7 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         )
 
     def set_language(self, language_code):
+        search_state = self._capture_search_state()
         self.localizer.set_language(language_code)
         self.password_btn.configure(text=self.tr('auth.password'))
         self.logout_btn.configure(text=self.tr('auth.logout'))
@@ -382,6 +382,7 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         )
         target = current_page if (current_page in self.page_builders or current_page in self.PAGE_TAB_ROUTES) else 'Dashboard'
         self.show_page(target)
+        self._restore_search_state(search_state)
 
     def __init__(self):
         self.settings_path = settings_path()
@@ -2263,6 +2264,8 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
             return
         self.current_user_var.set(selected)
         self.current_user_actor_id = target
+        self._pending_search_state = None
+        self.last_search_query = ''
         self.cache.invalidate_global()
         self.last_search_results = []
         self._search_filter_cache = []
@@ -2345,42 +2348,6 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
             except tk.TclError:
                 pass
         self._debounce_ids[key] = self._after(ms, callback)
-
-    def _mark_ka_selectors_dirty(self, *, processes=False, employees=False, access_groups=False, all_items=False):
-        if all_items:
-            for key in self._ka_selectors_dirty:
-                self._ka_selectors_dirty[key] = True
-            return
-        if processes:
-            self._ka_selectors_dirty['processes'] = True
-        if employees:
-            self._ka_selectors_dirty['employees'] = True
-        if access_groups:
-            self._ka_selectors_dirty['access_groups'] = True
-
-    def _refresh_knowledge_asset_selectors(self, force=False):
-        if not hasattr(self, 'ka_process_filter_cb'):
-            return
-
-        if force or self._ka_selectors_dirty['processes']:
-            process_rows = get_process_catalog()
-            proc_values = ['All'] + [f"{p['id']}: {p['name']}" for p in process_rows]
-            self.ka_process_filter_cb['values'] = proc_values
-            if self.ka_process_filter_var.get() not in proc_values:
-                self.ka_process_filter_var.set('All')
-            self.ka_process_cb['values'] = [''] + [f"{p['id']}: {p['name']}" for p in process_rows]
-            self._ka_selectors_dirty['processes'] = False
-
-        if force or self._ka_selectors_dirty['employees']:
-            actor_values = [f"{eid}: {nm}" for eid, nm, *_ in get_all_employees()]
-            self.ka_owner_cb['values'] = actor_values
-            self.ka_validator_cb['values'] = actor_values
-            self._ka_selectors_dirty['employees'] = False
-
-        if force or self._ka_selectors_dirty['access_groups']:
-            groups = get_access_groups()
-            self.ka_access_group_cb['values'] = ['None'] + [f'{gid}: {name}' for gid, name in groups]
-            self._ka_selectors_dirty['access_groups'] = False
 
     def _viewer_for_canvas(self, canvas):
         for name in ('bpmn_viewer', 'int_viewer', 'inst_viewer', 'dept_viewer', 'sys_viewer', 'heat_viewer'):

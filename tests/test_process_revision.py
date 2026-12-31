@@ -117,7 +117,17 @@ def test_impact_permissions_and_decision_audit(sample):
     first = assess_impact(impact['id'], s.assigned, 'Revision required', 'Update signature clause')
     assert first['status'] == 'Revision required'
     assert asset_has_open_impact(impact['asset_id'])
-    second = assess_impact(impact['id'], s.assigned, 'Revision verified', 'Checked revised instruction')
+    with pytest.raises(ValueError, match='approved, changed'):
+        assess_impact(impact['id'], s.assigned, 'Revision verified', 'No actual correction')
+    successor = db.clone_adr_asset_version(impact['asset_id'], actor_id=s.editor)
+    db.update_sop_content(successor, {'procedure_steps': 'Require two signatures'}, actor_id=s.editor)
+    db.update_knowledge_asset(successor, process_id=impact['target_process_id'], actor_id=s.editor)
+    db.update_knowledge_asset_status(successor, 'Under Review', actor_id=s.editor)
+    db.update_knowledge_asset_status(successor, 'Published', actor_id=s.assigned)
+    second = assess_impact(impact['id'], s.assigned, 'Revision verified', 'Checked revised instruction',
+                           corrected_asset_id=successor)
+    assert second['corrected_asset_id'] == successor and second['corrected_version'] == 'v1.1'
+    assert second['publication_audit_id'] and second['request_reason'] == 'Update signature clause'
     assert second['status'] == 'Reviewed' and second['reviewed_by'] == s.assigned
     assert not asset_has_open_impact(impact['asset_id'])
     assert len(list_impact_reviews(s.assigned)) == 5
@@ -382,3 +392,152 @@ def test_conflicting_successor_and_retirement_show_warnings(sample, monkeypatch)
     assert warn.call_count == 2
     assert db.get_process_by_id(pid)['status'] == 'Under Review'
     assert not list_impact_reviews(s.admin)
+
+
+def test_impact_inbox_scopes_request_to_current_owner_and_preserves_review_authority(sample):
+    s = sample
+    publish(s)
+    request = list_impact_reviews(s.assigned)[0]
+    other_editor = db.insert_employee('Second editor', 'Staff', 'Office', 'Test', role='Editor')
+    assess_impact(request['id'], s.assigned, 'Revision required', 'Correct the approval instructions')
+    [item] = list_impact_reviews(s.editor)
+    assert item['id'] == request['id'] and item['request_reason'] == 'Correct the approval instructions'
+    for who in (other_editor, s.viewer, s.other):
+        assert not list_impact_reviews(who, include_reviewed=True)
+    for action in ('Keep historical link', 'Revision required', 'Revision verified'):
+        with pytest.raises(PermissionError):
+            assess_impact(item['id'], s.editor, action, 'Can edit, cannot assess')
+    db.update_knowledge_asset(item['asset_id'], owner_actor_id=other_editor, actor_id=s.admin)
+    assert not list_impact_reviews(s.editor)
+    assert [r['id'] for r in list_impact_reviews(other_editor)] == [item['id']]
+    assess_impact(item['id'], s.assigned, 'Keep historical link', 'Original decision still applies')
+    assert not list_impact_reviews(other_editor, include_reviewed=True)
+
+
+def _approve_sop(s, aid):
+    db.update_knowledge_asset_status(aid, 'Under Review', actor_id=s.editor)
+    db.update_knowledge_asset_status(aid, 'Published', actor_id=s.assigned)
+
+
+@pytest.mark.parametrize('case', ['unchanged', 'spacing', 'wrong_process', 'draft', 'unrelated',
+                                  'before_request', 'unpublished_edit', 'late_relink', 'hidden'])
+def test_verification_rejects_non_evidence(sample, case):
+    s = sample
+    aid = s.assets[0]
+    db.update_sop_content(aid, {'procedure_steps': 'One signature'}, actor_id=s.editor)
+    target = publish(s)
+    rid = list_impact_reviews(s.assigned)[0]['id']
+    if case != 'before_request':
+        assess_impact(rid, s.assigned, 'Revision required', 'Check signatures')
+    child = (db.insert_knowledge_asset('Different', asset_type='SOP', **s.meta) if case == 'unrelated'
+             else db.clone_adr_asset_version(aid, actor_id=s.editor))
+    if case not in ('wrong_process', 'late_relink'):
+        db.update_knowledge_asset(child, process_id=target, actor_id=s.editor)
+    if case != 'unchanged':
+        text = ' One  signature   ' if case == 'spacing' else 'Two signatures'
+        db.update_sop_content(child, {'procedure_steps': text}, actor_id=s.editor)
+    if case == 'hidden':
+        db.create_access_group('Other panel')
+        group = next(i for i, name in db.get_access_groups() if name == 'Other panel')
+        db.update_knowledge_asset(child, classification='Restricted', access_group_id=group,
+                                  validator_actor_id=s.other, actor_id=s.editor)
+        db.update_knowledge_asset_status(child, 'Under Review', actor_id=s.editor)
+        db.update_knowledge_asset_status(child, 'Published', actor_id=s.other)
+    elif case != 'draft':
+        _approve_sop(s, child)
+    if case == 'before_request':
+        assess_impact(rid, s.assigned, 'Revision required', 'Check signatures')
+    if case == 'late_relink':
+        db.update_knowledge_asset(child, process_id=target, actor_id=s.editor)
+    if case == 'unpublished_edit':
+        # Simulate an out-of-band alteration after approval in the disposable fixture.
+        db.update_sop_content(child, {'procedure_steps': 'Three signatures'}, actor_id=s.editor)
+    count = s.conn.execute('SELECT COUNT(*) FROM audit_log').fetchone()
+    assert list_impact_reviews(s.assigned)[0]['correction'] is None
+    with pytest.raises(ValueError, match='approved, changed'):
+        assess_impact(rid, s.assigned, 'Revision verified', 'Insufficient proof', corrected_asset_id=child)
+    assert asset_has_open_impact(aid)
+    assert count == s.conn.execute('SELECT COUNT(*) FROM audit_log').fetchone()
+
+
+@pytest.mark.parametrize('retire', [False, True])
+@pytest.mark.parametrize('submitted', [False, True])
+def test_draft_or_submission_corrected_in_place_after_request(sample, retire, submitted):
+    s = sample
+    aid = db.insert_knowledge_asset('Instructions', asset_type='SOP', process_id=s.pid, **s.meta)
+    db.update_sop_content(aid, {'procedure_steps': 'Original wording'}, actor_id=s.editor)
+    if submitted:
+        db.update_knowledge_asset_status(aid, 'Under Review', actor_id=s.editor)
+    if retire:
+        db.update_process_status(s.pid, 'Retired', actor_id=s.admin)
+        target = None
+    else:
+        target = publish(s)
+    rid = next(r['id'] for r in list_impact_reviews(s.assigned) if r['asset_id'] == aid)
+    assess_impact(rid, s.assigned, 'Revision required', 'Correct the instructions')
+    if submitted:
+        db.update_knowledge_asset_status(aid, 'Draft', actor_id=s.assigned, feedback='Please amend wording')
+    db.update_knowledge_asset(aid, process_id=target, actor_id=s.editor)
+    db.update_sop_content(aid, {'procedure_steps': 'Corrected wording'}, actor_id=s.editor)
+    _approve_sop(s, aid)
+    db.init_db()
+    with pytest.raises(ValueError):
+        assess_impact(rid, s.assigned, 'Revision verified', 'Wrong ID', corrected_asset_id=s.assets[0])
+    record = assess_impact(rid, s.assigned, 'Revision verified', 'Checked changes', corrected_asset_id=aid)
+    assert record['corrected_asset_id'] == aid and record['publication_audit_id']
+    assert record['corrected_version'] == 'v1.0' and record['target_process_id'] == target
+
+
+def test_deleted_draft_history_is_recoverable_only_by_authorised_roles(sample):
+    s = sample
+    aid = db.insert_knowledge_asset('Non-public memo', asset_type='FAQ', process_id=s.pid, **s.meta)
+    publish(s)
+    rid = next(r['id'] for r in list_impact_reviews(s.assigned) if r['asset_id'] == aid)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.delete_knowledge_asset(aid, actor_id=s.editor)
+    assess_impact(rid, s.assigned, 'Keep historical link', 'Obsolete draft')
+    db.delete_knowledge_asset(aid, actor_id=s.editor)
+    for legacy in (False, True):
+        if legacy:
+            # A draft deleted before this migration has only the DELETE audit entry.
+            s.conn.execute('DELETE FROM impact_deleted_assets WHERE asset_id=?', (aid,))
+            s.conn.commit()
+        db.init_db()
+        for who in (s.assigned, s.admin):
+            row = next(r for r in list_impact_reviews(who, include_reviewed=True) if r['id'] == rid)
+            assert row['asset']['deleted'] and not row['asset']['title']
+            assert row['reason'] == 'Obsolete draft' and row['asset_id'] == aid
+        for who in (s.viewer, s.other, s.editor):
+            assert not list_impact_reviews(who, include_reviewed=True)
+
+
+def test_v110_request_migrates_once_and_requires_new_evidence(sample):
+    s = sample
+    original = s.assets[0]
+    replacement = publish(s)
+    rid = list_impact_reviews(s.assigned)[0]['id']
+    request = 'Please update both approval steps'
+    assess_impact(rid, s.assigned, 'Revision required', request)
+    # Recreate the old table shape with the existing request and audit events.
+    for name in ('request_reason', 'request_digest', 'corrected_asset_id', 'corrected_version',
+                 'publication_audit_id', 'request_after_id'):
+        s.conn.execute('ALTER TABLE process_impact_reviews DROP COLUMN ' + name)
+    s.conn.commit()
+    db.init_db()
+    [item] = list_impact_reviews(s.editor)
+    assert item['request_reason'] == item['reason'] == request
+    assert item['request_digest'] and item['request_after_id']
+    assert item['reviewed_by'] == s.assigned
+    with pytest.raises(ValueError, match='approved, changed'):
+        assess_impact(rid, s.assigned, 'Revision verified', 'Nothing changed', corrected_asset_id=original)
+    child = db.clone_adr_asset_version(original, actor_id=s.editor)
+    db.update_sop_content(child, {'procedure_steps': 'Collect two signatures'}, actor_id=s.editor)
+    db.update_knowledge_asset(child, process_id=replacement, actor_id=s.editor)
+    _approve_sop(s, child)
+    db.init_db()
+    [updated] = list_impact_reviews(s.editor)
+    assert updated['request_after_id'] == item['request_after_id']
+    assert updated['request_digest'] == item['request_digest']
+    decision = assess_impact(rid, s.assigned, 'Revision verified', 'Reviewed new instructions',
+                             corrected_asset_id=child)
+    assert decision['corrected_asset_id'] == child and decision['request_reason'] == request

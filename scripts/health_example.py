@@ -45,9 +45,10 @@ def main():
             try:
                 # Make the fixture's age input independent of the wall clock.
                 stamp = args.seed_day.isoformat() + 'T12:00:00'
-                conn.execute('UPDATE knowledge_assets SET created_at=?', (stamp,))
-                if 'created_at' in {r[1] for r in conn.execute('PRAGMA table_info(processes)')}:
-                    conn.execute('UPDATE processes SET created_at=?', (stamp,))
+                for table in ('knowledge_assets', 'processes'):
+                    conn.execute(f"""UPDATE {table} SET created_at=?, updated_at=?,
+                                 submitted_at=CASE WHEN status='Under Review' THEN ? END""",
+                                 (stamp, stamp, stamp))
                 snapshot = evaluate_health(conn, reference_day=args.reference_day)
             finally:
                 conn.close()
@@ -61,6 +62,7 @@ def main():
         'assets': len(snapshot.assets),
         'counts': asdict(score),
         'points': score.points(),
+        'governance_findings': len(snapshot.governance),
         'coverage': [{'process': p['id'], 'ka': ka, 'adr': adr} for p, ka, adr in snapshot.coverage],
         'review': [{'type': r['kind'], 'id': r['id'], 'reason': code} for r, code in snapshot.review],
         'governance': [{'type': r['kind'], 'id': r['id'], 'reason': code}

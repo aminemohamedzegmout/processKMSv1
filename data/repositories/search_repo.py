@@ -2,72 +2,50 @@
 
 from data.clock import utc_now
 
-from data.search_terms import like_term, match_term
+from data.search_terms import search_condition
 from database import _fts_table_exists, get_connection, normalize_status
 
 
-def search_processes(query_text, limit=100):
-    """Search processes by name/description/task labels with optional FTS."""
+def search_processes(query_text, limit=100, *, visible=None):
+    """A task may contribute a match only if both it and its process are visible."""
     query = (query_text or '').strip()
-    if not query:
+    limit = int(limit)
+    if not query or not limit:
         return []
+    conn = get_connection()
+    index = 'process_search_fts' if _fts_table_exists('process_search_fts') else None
+    condition, params = search_condition(
+        conn, 'p.name, p.description', query, index, 'process_id', 'p.id')
+    # Match task labels independently so that a hidden task cannot reveal
+    # a keyword through an otherwise public parent process.
+    task_hits = set()
+    for pid, classification, group in conn.execute(
+            'SELECT process_id, classification, access_group_id FROM tasks WHERE kms_matches(?, label)',
+            (query,)):
+        if visible is None or visible('Process', dict(classification=classification, access_group_id=group)):
+            task_hits.add(pid)
 
-    c = get_connection().cursor()
-    like_query = like_term(query)
-    if _fts_table_exists('process_search_fts'):
-        rows = c.execute(
-            '''
-            SELECT DISTINCT
-                p.id,
-                p.name,
-                COALESCE(p.status, 'Draft') AS status,
-                COALESCE(p.version, 'v1.0') AS version,
-                COALESCE(p.classification, 'Internal') AS classification
-            FROM processes p
-            LEFT JOIN tasks t ON t.process_id = p.id
-            WHERE p.id IN (
-                    SELECT process_id
-                      FROM process_search_fts
-                     WHERE process_search_fts MATCH ?
-                 )
-               OR p.name LIKE ? ESCAPE '!'
-               OR p.description LIKE ? ESCAPE '!'
-               OR t.label LIKE ? ESCAPE '!'
-            ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
-            LIMIT ?
-            ''',
-            (match_term(query), like_query, like_query, like_query, int(limit)),
-        ).fetchall()
-    else:
-        rows = c.execute(
-            '''
-            SELECT DISTINCT
-                p.id,
-                p.name,
-                COALESCE(p.status, 'Draft') AS status,
-                COALESCE(p.version, 'v1.0') AS version,
-                COALESCE(p.classification, 'Internal') AS classification
-            FROM processes p
-            LEFT JOIN tasks t ON t.process_id = p.id
-            WHERE p.name LIKE ? ESCAPE '!'
-               OR p.description LIKE ? ESCAPE '!'
-               OR t.label LIKE ? ESCAPE '!'
-            ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
-            LIMIT ?
-            ''',
-            (like_query, like_query, like_query, int(limit)),
-        ).fetchall()
-
-    return [
-        {
-            'process_id': row[0],
-            'name': row[1] or '',
-            'status': normalize_status(row[2]),
-            'version': row[3] or 'v1.0',
-            'classification': row[4] or 'Internal',
-        }
-        for row in rows
-    ]
+    cur = conn.execute(f"""
+        SELECT p.id AS process_id, p.name, COALESCE(p.status, 'Draft') AS status,
+               COALESCE(p.version, 'v1.0') AS version,
+               COALESCE(p.classification, 'Internal') AS classification,
+               p.access_group_id, p.owner_actor_id, p.validator_actor_id, p.effective_date,
+               p.description, ({condition}) AS body_match
+          FROM processes p ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
+    """, params)
+    fields = [col[0] for col in cur.description]
+    hits = []
+    for row in cur:
+        if not row[-1] and row[0] not in task_hits:
+            continue
+        meta = dict(zip(fields[:-1] if visible else fields[:5], row))
+        if visible is not None and not visible('Process', meta):
+            continue
+        meta['status'] = normalize_status(meta['status'])
+        hits.append(meta)
+        if len(hits) == limit:
+            break
+    return hits
 
 
 def insert_search_feedback(actor_id, query, solved, process_id=None, notes=''):

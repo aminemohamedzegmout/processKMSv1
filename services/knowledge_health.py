@@ -41,13 +41,16 @@ class HealthScore:
     coverage: int
     overdue: int
     governance: int
+    missing_schedule: int = 0
 
     def points(self, weights=(5, 5, 3)):
         """Do not imply complete coverage when there is no process to assess."""
         if not self.published_processes:
             return None
         c, o, g = weights
-        return max(0, 100 - self.coverage * c - self.overdue * o - self.governance * g)
+        # Removing an overdue date must never improve the score.
+        unscheduled_or_late = self.overdue + self.missing_schedule
+        return max(0, 100 - self.coverage * c - unscheduled_or_late * o - self.governance * g)
 
 
 @dataclass
@@ -66,7 +69,10 @@ class HealthSnapshot:
             len(self.coverage),
             sum(not (ka and adr) for _, ka, adr in self.coverage),
             sum(reason == 'overdue_review' for _, reason in self.review),
-            len(self.governance),
+            # Keep the full finding list. Charge each affected record once
+            # within G, even if several governance checks found a problem.
+            len({(row['kind'], row['id']) for row, *_ in self.governance}),
+            sum(reason == 'missing_schedule' for _, reason in self.review),
         )
 
     @property
@@ -81,12 +87,12 @@ def _as_day(value):
         return None
 
 
-def _items(conn, table, title, kind, age):
+def _items(conn, table, title, kind):
     # Read only the metadata required for visibility, filtering and scoring.
     query = conn.execute(f"""
         SELECT id, {title} AS title, {kind} AS kind, status, classification,
                access_group_id, owner_actor_id, validator_actor_id, effective_date,
-               next_review_date, {age} AS created,
+               next_review_date, created_at AS created, updated_at, submitted_at,
                {"department, institution, NULL AS process_id" if table == "processes" else "process_id"}
           FROM {table} ORDER BY id
     """)
@@ -105,10 +111,7 @@ def evaluate_health(conn, *, reference_day, filters=AuditFilters(), visible=None
     from database import normalize_status
 
     actors = {row[0] for row in conn.execute('SELECT id FROM actors')}
-    columns = {r[1] for r in conn.execute('PRAGMA table_info(processes)')}
-    # Older process records have no creation date. Approval is not creation.
-    age = 'created_at' if 'created_at' in columns else 'NULL'
-    all_processes = list(_items(conn, 'processes', 'name', "'Process'", age))
+    all_processes = list(_items(conn, 'processes', 'name', "'Process'"))
     known_process_ids = {p['id'] for p in all_processes}
     scoped = [p for p in all_processes if filters.includes(p) and (visible is None or visible(p))]
     scoped_ids = {p['id'] for p in scoped}
@@ -117,7 +120,7 @@ def evaluate_health(conn, *, reference_day, filters=AuditFilters(), visible=None
     processes = [p for p in scoped if filters.matches(p)]
     assets = []
     support = defaultdict(set)
-    for a in _items(conn, 'knowledge_assets', 'title', 'asset_type', 'created_at'):
+    for a in _items(conn, 'knowledge_assets', 'title', 'asset_type'):
         a['kind'] = a['kind'].upper()
         a['status'] = normalize_status(a['status'])
         if filters.scope != 'Global' and a['process_id'] not in scoped_ids:
@@ -141,8 +144,13 @@ def evaluate_health(conn, *, reference_day, filters=AuditFilters(), visible=None
         status = row['status']
         validator_missing = row['validator_actor_id'] not in actors
         is_process = row['kind'] == 'Process'
-        created = _as_day(row['created'])
-        age = (reference_day - created).days if created and created <= reference_day else None
+        # A return starts a new draft period. A resubmission starts a new
+        # review period. Never infer a review start from an unrelated edit.
+        activity = row['updated_at'] or row['created']
+        if status == 'Under Review':
+            activity = row['submitted_at']
+        since = _as_day(activity)
+        age = (reference_day - since).days if since and since <= reference_day else None
         if status == 'Published':
             due = _as_day(row['next_review_date'])
             if not due:

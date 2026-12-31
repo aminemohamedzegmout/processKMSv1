@@ -4,7 +4,8 @@ import time
 
 import ttkbootstrap as tb
 
-from services.asset_service import get_knowledge_assets_by_ids, insert_ka_feedback
+from services.asset_service import get_knowledge_asset, insert_ka_feedback
+from services.process_service import get_process_by_id
 from services.search_service import (
     insert_retrieval_metric,
     insert_search_feedback,
@@ -97,8 +98,45 @@ class SearchPageMixin:
         return self.tr(f'search.v2.{key}', default=default, **kwargs)
 
     # ------------------------------------------------------------------
-    # Bookmark helpers (unchanged behaviour, used by other pages too).
+    # Keep draft search terms and language-independent filter selections.
     # ------------------------------------------------------------------
+    def _capture_search_state(self):
+        """Keep only the current account's inputs, never cached search results."""
+        entry = getattr(self, 'search_entry', None)
+        if entry is None or not entry.winfo_exists():
+            return getattr(self, '_pending_search_state', None)
+        query = self.q_var.get()
+        return dict(
+            actor=self.current_user_actor_id,
+            query='' if query == self._search_placeholder else query,
+            kind=_type_filter_map(self.tr).get(self.search_type_filter_var.get()),
+            status=_status_filter_map(self.tr).get(self.search_status_filter_var.get()),
+            submitted=self.last_search_query if self._search_has_run else None,
+        )
+
+    def _restore_search_state(self, state):
+        self._pending_search_state = None
+        if not state or state['actor'] != self.current_user_actor_id:
+            return
+        entry = getattr(self, 'search_entry', None)
+        if entry is None or not entry.winfo_exists():
+            self._pending_search_state = state
+            return
+        for variable, mapping, code in (
+            (self.search_type_filter_var, _type_filter_map(self.tr), state['kind']),
+            (self.search_status_filter_var, _status_filter_map(self.tr), state['status']),
+        ):
+            variable.set(next(label for label, value in mapping.items() if value == code))
+        if state['submitted']:
+            self.q_var.set(state['submitted'])
+            self.do_ask()
+        if state['query']:
+            entry.configure(foreground='')
+            self.q_var.set(state['query'])
+        else:
+            self._set_search_placeholder()
+
+    # Bookmark helpers used by the search, procedure and asset pages.
     def _bookmark_button_text(self, item_type, item_id):
         if not self._bookmark_feature_enabled() or not self.current_user_actor_id or not item_id:
             return self._sch('bookmark.off', default='☆ Bookmark')
@@ -156,7 +194,8 @@ class SearchPageMixin:
 
     def _row_to_item(self, iid):
         meta = (getattr(self, '_search_row_meta', {}) or {}).get(iid)
-        if not meta:
+        if not self._search_row_access(iid):
+            self._discard_stale_results()
             return None, None
         item_type = 'process' if meta.get('result_type') == 'Process' else 'asset'
         return item_type, meta.get('item_id')
@@ -164,11 +203,6 @@ class SearchPageMixin:
     def _toggle_search_row_bookmark(self):
         item_type, item_id = self._selected_search_row()
         if not item_type or not self._bookmark_feature_enabled():
-            return
-        selected = self.search_results_tv.selection() if hasattr(self, 'search_results_tv') else []
-        restricted_reason = getattr(self, '_search_restricted_reasons', {}).get(selected[0]) if selected else None
-        if restricted_reason:
-            messagebox.showwarning(self._sch('dialog.bookmark_unavailable_title', default='Bookmark unavailable'), restricted_reason)
             return
         if has_bookmark(self.current_user_actor_id, item_type, item_id):
             remove_bookmark(self.current_user_actor_id, item_type, item_id)
@@ -189,12 +223,8 @@ class SearchPageMixin:
         if not item_type:
             return
         has_bm = has_bookmark(self.current_user_actor_id, item_type, item_id)
-        restricted_reason = getattr(self, '_search_restricted_reasons', {}).get(row_id)
         menu = tk.Menu(self, tearoff=0)
-        if restricted_reason:
-            menu.add_command(label=self._sch('bookmark.unavailable_restricted', default='Bookmark unavailable (restricted)'), state='disabled')
-        else:
-            menu.add_command(label=self._sch('bookmark.remove', default='Remove bookmark') if has_bm else self._sch('bookmark.add', default='Bookmark'), command=self._toggle_search_row_bookmark)
+        menu.add_command(label=self._sch('bookmark.remove', default='Remove bookmark') if has_bm else self._sch('bookmark.add', default='Bookmark'), command=self._toggle_search_row_bookmark)
         menu.tk_popup(event.x_root, event.y_root)
 
     # ------------------------------------------------------------------
@@ -205,7 +235,6 @@ class SearchPageMixin:
         frm.grid_rowconfigure(4, weight=1)
 
         self._search_row_meta = {}
-        self._search_restricted_reasons = {}
         self._search_filter_cache = []
         self._feedback_toast_after_id = None
         self._search_preview_iid = None
@@ -394,6 +423,7 @@ class SearchPageMixin:
 
         self._show_initial_empty_state()
         self._render_preview_empty()
+        self._restore_search_state(getattr(self, '_pending_search_state', None))
 
     # ------------------------------------------------------------------
     # Sub-builders
@@ -674,6 +704,9 @@ class SearchPageMixin:
         self._preview_content_frame.grid_remove()
         self._preview_empty_frame.grid(row=0, column=0, sticky='nsew')
         self._search_preview_iid = None
+        for field in ('title', 'status', 'summary', 'owner', 'updated', 'tags', 'restricted', 'icon'):
+            getattr(self, f'_preview_{field}_var').set('')
+        self._preview_type_badge.configure(text='')
 
     # ------------------------------------------------------------------
     # Placeholder + popup helpers
@@ -733,66 +766,23 @@ class SearchPageMixin:
         self.last_opened_result_asset_id = None
         self._search_has_run = True
 
-        actor_id, role = get_current_user(self)
-        results = run_unified_search(query)
-        self._get_search_process_catalog()
-        by_id = self._search_processes_by_id
-        asset_ids = [item.get('asset_id') for item in results if item.get('result_type') != 'Process']
-        asset_rows = get_knowledge_assets_by_ids(asset_ids)
-        assets_by_id = {asset['id']: asset for asset in asset_rows}
-
-        normalized = []
-        for item in results:
-            if item['result_type'] == 'Process':
-                pid = item['process_id']
-                full_proc = by_id.get(pid, {'id': pid, 'classification': item.get('classification')})
-                can_view, reason = can_view_process(full_proc, actor_id, role)
-                normalized.append({
-                    'result_type': 'Process',
-                    'item_id': pid,
-                    'name': item.get('name') or '',
-                    'status': item.get('status') or '',
-                    'version': item.get('version') or '',
-                    'classification': item.get('classification') or '',
-                    'description': full_proc.get('description', '') if isinstance(full_proc, dict) else '',
-                    'owner_actor_id': full_proc.get('owner_actor_id') if isinstance(full_proc, dict) else None,
-                    'effective_date': full_proc.get('effective_date') if isinstance(full_proc, dict) else None,
-                    'can_view': can_view,
-                    'reason': reason,
-                })
-            else:
-                aid = item['asset_id']
-                full_asset = assets_by_id.get(aid) or item
-                can_view, reason = can_view_asset(full_asset, actor_id, role)
-                asset_type = item.get('result_type') or 'ADR'
-                normalized.append({
-                    'result_type': asset_type,
-                    'item_id': aid,
-                    'name': item.get('title') or item.get('name') or '',
-                    'status': item.get('status') or '',
-                    'version': item.get('version') or '',
-                    'classification': item.get('classification') or '',
-                    'description': '',
-                    'owner_actor_id': full_asset.get('owner_actor_id') if isinstance(full_asset, dict) else None,
-                    'effective_date': full_asset.get('effective_date') if isinstance(full_asset, dict) else None,
-                    'process_id': full_asset.get('process_id') if isinstance(full_asset, dict) else None,
-                    'can_view': can_view,
-                    'reason': reason,
-                })
-
-        self.last_search_results = results  # preserved for downstream metric/feedback code paths
-        self._search_filter_cache = normalized
-
-        # Hide feedback row + reset preview for a fresh search.
         self.feedback_row.grid_remove()
-        self._render_preview_empty()
         self._hide_feedback_toast()
-
         self._apply_filters()
 
     def _apply_filters(self):
         if not self._search_has_run:
             return
+        # Re-evaluate permissions whenever filters change, without submitting
+        # any newer text that is still being drafted in the query box.
+        results = run_unified_search(self.last_search_query, actor_id=self.current_user_actor_id)
+        self.last_search_results = results
+        self._search_filter_cache = [
+            dict(item, item_id=item.get('asset_id', item.get('process_id')),
+                 name=item.get('title', item.get('name')) or '', can_view=True)
+            for item in results
+        ]
+
         type_map = _type_filter_map(self.tr)
         status_map = _status_filter_map(self.tr)
         type_filter = type_map.get(self.search_type_filter_var.get())
@@ -804,6 +794,7 @@ class SearchPageMixin:
         if status_filter is not None:
             rows = [r for r in rows if (r.get('status') or '') in status_filter]
 
+        self._render_preview_empty()
         self._populate_treeview(rows)
 
         total = len(self._search_filter_cache)
@@ -815,7 +806,6 @@ class SearchPageMixin:
                 self._v2('results.count_zero', default='0 matching items')
             )
             self._show_no_results_state(query)
-            self._render_preview_empty()
         else:
             if shown == total:
                 self.search_results_summary_var.set(
@@ -830,7 +820,6 @@ class SearchPageMixin:
     def _populate_treeview(self, rows):
         self.search_results_tv.delete(*self.search_results_tv.get_children())
         self._search_row_meta = {}
-        self._search_restricted_reasons = {}
         for row in rows:
             asset_type_label = row['result_type']
             row_id = (
@@ -838,37 +827,43 @@ class SearchPageMixin:
                 if asset_type_label == 'Process'
                 else f"asset:{row['item_id']}"
             )
-            can_view = row.get('can_view', True)
-            display_name = row['name']
-            if not can_view:
-                display_name = '\U0001f512  ' + (
-                    self._sch('restricted.process', default='[Access denied] process #{id}', id=row['item_id'])
-                    if asset_type_label == 'Process'
-                    else self._sch('restricted.asset', default='[Access denied] Asset #{id}', id=row['item_id'])
-                )
-                status = self._sch('restricted.status', default='Restricted')
-                version = self._sch('common.none', default='—')
-            else:
-                status = self.tr_status(row['status'])
-                version = row['version']
+            if not row.get('can_view'):
+                continue
             self.search_results_tv.insert(
-                '',
-                'end',
-                iid=row_id,
-                values=(asset_type_label, row['item_id'], display_name, status, version, row['classification']),
+                '', 'end', iid=row_id,
+                values=(asset_type_label, row['item_id'], row['name'], self.tr_status(row['status']),
+                        row['version'], row['classification']),
             )
-            if not can_view:
-                self.search_results_tv.item(row_id, tags=('restricted',))
-                self._search_restricted_reasons[row_id] = row.get('reason') or self._v2('lock.tooltip', default='')
             self._search_row_meta[row_id] = row
+
+    def _search_row_access(self, iid):
+        """Recheck live policy before preview, open and bookmark actions."""
+        meta = self._search_row_meta.get(iid)
+        if not meta or not meta.get('can_view'):
+            return False
+        actor, role = get_current_user(self)
+        if meta['result_type'] == 'Process':
+            item = get_process_by_id(meta['item_id'])
+            return bool(item and can_view_process(item, actor, role)[0])
+        item = get_knowledge_asset(meta['item_id'])
+        return bool(item and can_view_asset(item, actor, role)[0])
+
+    def _discard_stale_results(self):
+        self._render_preview_empty()
+        self._populate_treeview([])
+        self._search_filter_cache = []
+        self.last_search_results = []
+        self._search_has_run = False
+        self.feedback_row.grid_remove()
+        self._show_initial_empty_state()
 
     # ------------------------------------------------------------------
     # Preview pane
     # ------------------------------------------------------------------
     def _render_preview_for_row(self, iid):
         meta = self._search_row_meta.get(iid)
-        if not meta:
-            self._render_preview_empty()
+        if not self._search_row_access(iid):
+            self._discard_stale_results()
             return
         self._preview_empty_frame.grid_remove()
         self._preview_content_frame.grid(row=0, column=0, sticky='nsew')
@@ -882,26 +877,15 @@ class SearchPageMixin:
         except tk.TclError:
             self._preview_type_badge.configure(text=badge_text)
 
-        title_text = meta['name']
-        if not meta.get('can_view', True):
-            title_text = '\U0001f512  ' + title_text
-        self._preview_title_var.set(title_text)
-
-        status = meta.get('status') or self._sch('common.none', default='—')
-        self._preview_status_var.set(status)
-
-        if meta.get('can_view', True):
-            self._preview_restricted_label.grid_remove()
-            description = (meta.get('description') or '').strip()
-            if description:
-                excerpt = description[:200] + ('…' if len(description) > 200 else '')
-            else:
-                excerpt = self._v2('preview.no_excerpt', default='No preview available.')
-            self._preview_summary_var.set(excerpt)
+        self._preview_title_var.set(meta['name'])
+        self._preview_status_var.set(self.tr_status(meta.get('status') or 'Draft'))
+        self._preview_restricted_label.grid_remove()
+        description = (meta.get('description') or '').strip()
+        if description:
+            excerpt = description[:200] + ('…' if len(description) > 200 else '')
         else:
-            self._preview_restricted_var.set(meta.get('reason') or self._v2('preview.restricted_message', default=''))
-            self._preview_restricted_label.grid()
-            self._preview_summary_var.set(self._v2('preview.restricted_message', default=''))
+            excerpt = self._v2('preview.no_excerpt', default='No preview available.')
+        self._preview_summary_var.set(excerpt)
 
         owner_id = meta.get('owner_actor_id')
         if owner_id:
@@ -917,19 +901,10 @@ class SearchPageMixin:
         # tag list is visible after opening the item.
         self._preview_tags_var.set(self._v2('preview.no_tags', default='—'))
 
-        # Action button states.
-        if meta.get('can_view', True):
-            self._set_button_state(
-                self._preview_open_btn,
-                True,
-                self._sch('hint.open_selected_result', default='Open selected result'),
-            )
-        else:
-            self._set_button_state(
-                self._preview_open_btn,
-                False,
-                meta.get('reason') or self._v2('lock.tooltip', default=''),
-            )
+        self._set_button_state(
+            self._preview_open_btn, True,
+            self._sch('hint.open_selected_result', default='Open selected result'),
+        )
         self._search_preview_iid = iid
         self._refresh_preview_bookmark_button()
 
@@ -991,8 +966,9 @@ class SearchPageMixin:
         asset_type = meta['result_type']
         item_id = meta['item_id']
 
-        reason = self._search_restricted_reasons.get(iid)
-        if reason:
+        if not self._search_row_access(iid):
+            self._discard_stale_results()
+            reason = self.tr('common.msg.access_denied_detail', default='You do not have access to this item.')
             log_access_denied(
                 self.current_user_actor_id,
                 'process' if asset_type == 'Process' else 'knowledge_asset',
@@ -1002,7 +978,7 @@ class SearchPageMixin:
             )
             messagebox.showwarning(
                 self._sch('dialog.access_restricted_title', default='Access restricted'),
-                access_denied_text(reason),
+                access_denied_text(reason, tr=self.tr),
             )
             return
 
