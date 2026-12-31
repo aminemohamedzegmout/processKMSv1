@@ -1,3 +1,4 @@
+from data.clock import utc_now
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog, simpledialog, colorchooser
@@ -3283,7 +3284,7 @@ class AdminPageMixin:
         """Return (since_iso, until_iso) for the current Range filter."""
         internal = self._access_log_range_internal(
             getattr(self, 'sec_log_range_var', tk.StringVar()).get())
-        now = datetime.utcnow()
+        now = utc_now()
         if internal == '24h':
             return ((now - timedelta(hours=24)).isoformat(timespec='seconds'),
                     None)

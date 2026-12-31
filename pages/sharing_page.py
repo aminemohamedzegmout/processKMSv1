@@ -1,3 +1,4 @@
+from data.clock import utc_now
 from datetime import datetime, date
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
@@ -512,7 +513,7 @@ class SharingPageMixin:
                 created = datetime.strptime(created_iso[:10], '%Y-%m-%d')
             except ValueError:
                 return None
-        delta = datetime.utcnow() - created
+        delta = utc_now() - created
         return max(delta.days, 0)
 
     def _selected_feedback_item_row(self):
@@ -2427,7 +2428,7 @@ class SharingPageMixin:
                     'description': description,
                     'type': type_value,
                     'status': 'Open',
-                    'created_at': datetime.utcnow().isoformat(timespec='seconds'),
+                    'created_at': utc_now().isoformat(timespec='seconds'),
                 }, actor_id=actor_id)
             dlg.destroy()
             self.refresh_sharing_page()

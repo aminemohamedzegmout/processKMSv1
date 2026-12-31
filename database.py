@@ -1,8 +1,7 @@
+from data.clock import utc_now
 import sqlite3
 import csv
 import json
-import os
-import shutil
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
@@ -75,19 +74,9 @@ def get_db_path():
         _db_source = current_source
         return _db_path
 
-    appdata_root = os.environ.get('APPDATA') or os.environ.get('LOCALAPPDATA')
-    if appdata_root:
-        base_dir = Path(appdata_root) / 'ProcessKMS'
-    else:
-        base_dir = Path.home() / '.processkms'
-    base_dir.mkdir(parents=True, exist_ok=True)
-
-    target = base_dir / 'processkms.db'
-    legacy = Path.cwd() / 'processes.db'
-    if not target.exists() and legacy.exists() and legacy.resolve() != target.resolve():
-        shutil.copy2(legacy, target)
-        print(f"[db] migrated legacy db {legacy} -> {target}")
-
+    from data.paths import profile_dir
+    target = profile_dir() / 'processkms.db'
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _db_path = str(target.resolve())
     _db_source = current_source
     return _db_path
@@ -164,6 +153,10 @@ def init_db():
     _migrate_kpi_annex_f_schema()
     _migrate_annex_e_schema()
     _migrate_deployment_schema()
+    from data import identity
+    from data.process_impact import migrate_process_impact
+    identity.migrate(get_connection())
+    migrate_process_impact(get_connection())
     cleanup_abandoned_untitled_drafts(days=7)
     _ensure_initial_admin()
 
@@ -649,6 +642,29 @@ def _migrate_knowledge_assets_schema():
         CREATE INDEX IF NOT EXISTS idx_aar_content_asset ON aar_content(asset_id);
         '''
     )
+    # Older releases recorded the predecessor only in CLONE_VERSION audit rows.
+    # Recover those links once, without inferring relationships from shared titles
+    # or rewriting any historical publication decisions.
+    columns = _get_table_columns('knowledge_assets')
+    if 'supersedes_asset_id' not in columns:
+        c.execute('ALTER TABLE knowledge_assets ADD COLUMN supersedes_asset_id INTEGER REFERENCES knowledge_assets(id)')
+        legacy_clones = c.execute(
+            "SELECT entity_id, after_json FROM audit_log "
+            "WHERE entity_type='knowledge_asset' AND action='CLONE_VERSION' ORDER BY id"
+        ).fetchall()
+        for parent_id, payload in legacy_clones:
+            try:
+                child_id = int(json.loads(payload)['new_asset_id'])
+            except (TypeError, KeyError, ValueError):
+                continue
+            c.execute(
+                'UPDATE knowledge_assets SET supersedes_asset_id=? WHERE id=? AND id>? '
+                'AND supersedes_asset_id IS NULL AND asset_type=(SELECT asset_type FROM knowledge_assets WHERE id=?)',
+                (parent_id, child_id, parent_id, parent_id),
+            )
+    if 'approved_at' not in columns:
+        c.execute('ALTER TABLE knowledge_assets ADD COLUMN approved_at TEXT')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_asset_predecessor ON knowledge_assets(supersedes_asset_id)')
     conn.commit()
 
 
@@ -738,7 +754,7 @@ def insert_disposal_record(asset_id, asset_title, version, reason, disposal_date
         ''',
         (asset_id, asset_title, version, reason, disposal_date,
          approver_actor_id, evidence_notes,
-         datetime.utcnow().isoformat(timespec='seconds'))
+         utc_now().isoformat(timespec='seconds'))
     )
     c.execute(
         '''
@@ -747,7 +763,7 @@ def insert_disposal_record(asset_id, asset_title, version, reason, disposal_date
          WHERE id=?
         ''',
         (approver_actor_id, disposal_date, reason,
-         datetime.utcnow().isoformat(timespec='seconds'), asset_id)
+         utc_now().isoformat(timespec='seconds'), asset_id)
     )
     conn.commit()
     log_audit(actor_id, 'DISPOSE', 'knowledge_asset', asset_id,
@@ -835,7 +851,7 @@ def update_knowledge_asset_retention(asset_id, retention_category, retention_per
         'UPDATE knowledge_assets SET retention_category=?, retention_period_years=?, updated_at=? WHERE id=?',
         (retention_category or None,
          int(retention_period_years) if str(retention_period_years).strip().isdigit() else None,
-         datetime.utcnow().isoformat(timespec='seconds'),
+         utc_now().isoformat(timespec='seconds'),
          asset_id)
     )
     get_connection().commit()
@@ -1317,7 +1333,7 @@ def _fetch_actor_name(actor_id):
     return row[0] if row else None
 
 
-def log_audit(actor_id, action, entity_type, entity_id, before_dict, after_dict, context='', notes=''):
+def log_audit(actor_id, action, entity_type, entity_id, before_dict, after_dict, context='', notes='', *, commit=True):
     c = get_connection().cursor()
     c.execute(
         '''
@@ -1327,7 +1343,7 @@ def log_audit(actor_id, action, entity_type, entity_id, before_dict, after_dict,
         ) VALUES(?,?,?,?,?,?,?,?,?,?)
         ''',
         (
-            datetime.utcnow().isoformat(timespec='seconds'),
+            utc_now().isoformat(timespec='seconds'),
             actor_id,
             _fetch_actor_name(actor_id),
             action,
@@ -1339,7 +1355,8 @@ def log_audit(actor_id, action, entity_type, entity_id, before_dict, after_dict,
             notes,
         )
     )
-    get_connection().commit()
+    if commit:
+        get_connection().commit()
 
 
 def record_item_event(
@@ -1354,6 +1371,8 @@ def record_item_event(
     version=None,
     context='Governance',
     timestamp=None,
+    *,
+    commit=True,
 ):
     """Write a normalized item-level event into audit_log."""
     payload = {
@@ -1363,7 +1382,7 @@ def record_item_event(
         'summary': (summary or '').strip(),
         'details': (details or '').strip(),
         'version': version,
-        'timestamp': timestamp or datetime.utcnow().isoformat(timespec='seconds'),
+        'timestamp': timestamp or utc_now().isoformat(timespec='seconds'),
     }
     log_audit(
         actor_id,
@@ -1374,6 +1393,7 @@ def record_item_event(
         None,
         context=context,
         notes=json.dumps(payload, ensure_ascii=False),
+        commit=commit,
     )
 
 
@@ -1487,8 +1507,6 @@ def get_employee_role(actor_id):
     if not row:
         return ROLES['VIEWER']
     role = normalize_role(row[0])
-    c.execute('UPDATE actors SET role=? WHERE id=?', (role, actor_id))
-    get_connection().commit()
     return role
 
 def update_employee(eid, name, position, department, institution, role='Viewer', actor_id=None, context='Employees'):
@@ -1512,7 +1530,7 @@ def delete_employee(eid):
     get_connection().commit()
 
 # Process CRUD operations
-def insert_process(name, description, actor_id=None, context='Process Form', **metadata):
+def insert_process(name, description, actor_id=None, context='Process Form', *, commit=True, **metadata):
     """Insert a new process row and return its primary key."""
     c = get_connection().cursor()
     c.execute(
@@ -1550,105 +1568,88 @@ def insert_process(name, description, actor_id=None, context='Process Form', **m
     )
     pid = c.lastrowid
     _sync_process_fts(pid)
-    get_connection().commit()
-    log_audit(actor_id, 'CREATE', 'process', pid, None, _get_process_row(pid), context=context)
+    log_audit(actor_id, 'CREATE', 'process', pid, None, _get_process_row(pid), context=context, commit=False)
     record_item_event(
         'process', pid, actor_id, 'Created',
         to_status=metadata.get('status', 'Draft'),
         summary='Created process item.',
         version=metadata.get('version', 'v1.0'),
-        context=context,
+        context=context, commit=False,
     )
+    if commit:
+        get_connection().commit()
     return pid
 
 
 def cleanup_abandoned_untitled_drafts(days=7):
-    """Delete untouched default drafts with no tasks that are older than N days."""
+    """Remove empty abandoned drafts only when no current records depend on them."""
+    from data.process_impact import process_is_referenced
     conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        '''
-        DELETE FROM processes
-         WHERE status='Draft'
-           AND name='Untitled process'
-           AND NOT EXISTS (
-               SELECT 1 FROM tasks t WHERE t.process_id = processes.id
-           )
-           AND EXISTS (
-               SELECT 1 FROM audit_log a
-                WHERE a.entity_type='process'
-                  AND a.entity_id=processes.id
-                  AND a.action='CREATE'
-                  AND a.ts <= datetime('now', ?)
-           )
-        ''',
-        (f'-{int(days)} days',)
-    )
-    conn.commit()
+    with conn:
+        rows = conn.execute(
+            """
+            SELECT id FROM processes
+             WHERE status='Draft' AND name='Untitled process'
+               AND COALESCE(description,'')='' AND supersedes_process_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM tasks WHERE process_id=processes.id)
+               AND NOT EXISTS (SELECT 1 FROM review_comments
+                                WHERE item_type='process' AND item_id=processes.id)
+               AND EXISTS (
+                   SELECT 1 FROM audit_log a
+                    WHERE a.entity_type='process' AND a.entity_id=processes.id
+                      AND a.action='CREATE' AND datetime(a.ts) <= datetime('now', ?)
+               )
+            """,
+            (f'-{int(days)} days',),
+        ).fetchall()
+        for (pid,) in rows:
+            if process_is_referenced(pid):
+                continue
+            before = _get_process_row(pid)
+            conn.execute("DELETE FROM processes WHERE id=? AND status='Draft'", (pid,))
+            _sync_process_fts(pid)
+            log_audit(None, 'DELETE', 'process', pid, before, None,
+                      context='Abandoned draft cleanup', commit=False)
+
 
 def update_process(pid, name, description, actor_id=None, context='Process Form', **metadata):
-    """Update an existing process record."""
-    before = _get_process_row(pid)
-    c = get_connection().cursor()
-    c.execute(
-        '''
-        UPDATE processes
-        SET name=?, description=?, status=?, version=?, effective_date=?,
-            review_frequency_months=?, next_review_date=?, owner_actor_id=?,
-            validator_actor_id=?, approved_at=?, supersedes_process_id=?, retired_at=?,
-            classification=?, access_group_id=?, institution=?, department=?,
-            last_feedback_at=?, last_feedback_by=?, last_feedback_message=?, has_pending_feedback=?
-        WHERE id=?
-        ''',
-        (
-            name,
-            description,
-            metadata.get('status', 'Draft'),
-            metadata.get('version', 'v1.0'),
-            metadata.get('effective_date'),
-            metadata.get('review_frequency_months'),
-            metadata.get('next_review_date'),
-            metadata.get('owner_actor_id'),
-            metadata.get('validator_actor_id'),
-            metadata.get('approved_at'),
-            metadata.get('supersedes_process_id'),
-            metadata.get('retired_at'),
-            metadata.get('classification', 'Internal'),
-            metadata.get('access_group_id'),
-            metadata.get('institution'),
-            metadata.get('department'),
-            metadata.get('last_feedback_at'),
-            metadata.get('last_feedback_by'),
-            metadata.get('last_feedback_message'),
-            int(bool(metadata.get('has_pending_feedback', 0))),
-            pid,
-        )
-    )
-    _sync_process_fts(pid)
-    get_connection().commit()
-    after = _get_process_row(pid)
-    if before != after:
-        action = 'ACCESS_CHANGE' if before and after and (before.get('classification') != after.get('classification') or before.get('access_group_id') != after.get('access_group_id')) else 'UPDATE'
-        log_audit(actor_id, action, 'process', pid, before, after, context=context)
-        if before and after and before.get('status') != after.get('status'):
-            record_item_event('process', pid, actor_id, 'Status Transition', from_status=before.get('status'), to_status=after.get('status'), summary=f"Status changed {before.get('status')} -> {after.get('status')}", version=after.get('version'), context=context)
-        else:
-            record_item_event('process', pid, actor_id, 'Edited', from_status=(before or {}).get('status'), to_status=(after or {}).get('status'), summary='Edited process details.', version=(after or {}).get('version'), context=context)
+    """Patch only editable draft fields, preserving links, dates and feedback."""
+    from governance import can_edit_process
+    with get_connection() as conn:
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        before = _get_process_row(pid)
+        if not before or not can_edit_process(before, actor_id, get_employee_role(actor_id)):
+            raise PermissionError('Editing requires a current, accessible draft')
+        for key in ('status', 'version', 'supersedes_process_id', 'approved_at', 'retired_at'):
+            if key in metadata and metadata[key] != before[key]:
+                raise ValueError('Use process workflow controls to change version or status')
+        supplied = dict(metadata, name=name, description=description)
+        fields = ('name', 'description', 'effective_date', 'review_frequency_months',
+                  'next_review_date', 'owner_actor_id', 'validator_actor_id',
+                  'classification', 'access_group_id', 'institution', 'department')
+        changes = {k: supplied[k] for k in fields if k in supplied and supplied[k] != before[k]}
+        if not changes:
+            return
+        assignments = ', '.join(f'{key}=?' for key in changes)
+        conn.execute(f'UPDATE processes SET {assignments} WHERE id=?', (*changes.values(), pid))
+        _sync_process_fts(pid)
+        after = _get_process_row(pid)
+        access_changed = 'classification' in changes or 'access_group_id' in changes
+        log_audit(actor_id, 'ACCESS_CHANGE' if access_changed else 'UPDATE',
+                  'process', pid, before, after, context=context, commit=False)
+        record_item_event('process', pid, actor_id, 'Edited',
+                          from_status=before['status'], to_status=after['status'],
+                          summary='Edited process details.', version=after['version'],
+                          context=context, commit=False)
 
 
 def update_process_name(pid, name, actor_id=None, context='Process Form Autosave'):
-    """Update only the process name, with audit logging when changed."""
-    before = _get_process_row(pid)
-    if not before:
-        return
-    c = get_connection().cursor()
-    c.execute('UPDATE processes SET name=? WHERE id=?', (name, pid))
-    _sync_process_fts(pid)
-    get_connection().commit()
-    after = _get_process_row(pid)
-    if before != after:
-        log_audit(actor_id, 'UPDATE', 'process', pid, before, after, context=context, notes='field=name')
-        record_item_event('process', pid, actor_id, 'Metadata Updated', from_status=(before or {}).get('status'), to_status=(after or {}).get('status'), summary='Updated process name.', version=(after or {}).get('version'), context=context)
+    """The same edit policy applies to delayed name saves."""
+    current = _get_process_row(pid)
+    if current:
+        update_process(pid, name, current['description'], actor_id=actor_id, context=context)
+
 
 def get_all_processes():
     c = get_connection().cursor()
@@ -1790,7 +1791,7 @@ def get_process(pid):
 
 def insert_knowledge_asset(title, actor_id=None, context='Knowledge Assets', initialize_content=True, **metadata):
     c = get_connection().cursor()
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c.execute(
         '''
         INSERT INTO knowledge_assets(
@@ -1858,57 +1859,46 @@ def insert_knowledge_asset(title, actor_id=None, context='Knowledge Assets', ini
     return aid
 
 
+_ASSET_METADATA_FIELDS = (
+    'title', 'process_id', 'owner_actor_id', 'validator_actor_id', 'effective_date',
+    'review_frequency_months', 'next_review_date', 'last_reviewed_at', 'classification',
+    'access_group_id', 'tags', 'preferred_term_ar', 'preferred_term_fr', 'synonyms',
+    'acronyms', 'last_feedback_at', 'last_feedback_by', 'last_feedback_message',
+    'has_pending_feedback',
+)
+
+
 def update_knowledge_asset(asset_id, actor_id=None, context='Knowledge Assets', **metadata):
+    """Patch only supplied fields. Explicit None still clears nullable fields."""
     before = _get_asset_row(asset_id)
     if not before:
         return
-    c = get_connection().cursor()
-    c.execute(
-        '''
-        UPDATE knowledge_assets
-           SET title=?, status=?, version=?, process_id=?, owner_actor_id=?,
-               validator_actor_id=?, effective_date=?, review_frequency_months=?,
-               next_review_date=?, last_reviewed_at=?, classification=?, access_group_id=?,
-               tags=?, preferred_term_ar=?, preferred_term_fr=?, synonyms=?, acronyms=?,
-               last_feedback_at=?, last_feedback_by=?, last_feedback_message=?, has_pending_feedback=?,
-               updated_at=?
-         WHERE id=?
-        ''',
-        (
-            metadata.get('title', before.get('title')),
-            metadata.get('status', before.get('status')),
-            metadata.get('version', before.get('version')),
-            metadata.get('process_id'),
-            metadata.get('owner_actor_id'),
-            metadata.get('validator_actor_id'),
-            metadata.get('effective_date'),
-            metadata.get('review_frequency_months'),
-            metadata.get('next_review_date'),
-            metadata.get('last_reviewed_at'),
-            metadata.get('classification', before.get('classification') or 'Internal'),
-            metadata.get('access_group_id'),
-            metadata.get('tags'),
-            metadata.get('preferred_term_ar'),
-            metadata.get('preferred_term_fr'),
-            metadata.get('synonyms'),
-            metadata.get('acronyms'),
-            metadata.get('last_feedback_at'),
-            metadata.get('last_feedback_by'),
-            metadata.get('last_feedback_message'),
-            int(bool(metadata.get('has_pending_feedback', 0))),
-            datetime.utcnow().isoformat(timespec='seconds'),
-            asset_id,
-        )
-    )
-    _sync_knowledge_asset_fts(asset_id)
-    get_connection().commit()
-    after = _get_asset_row(asset_id)
+    for name in ('status', 'version', 'asset_type', 'supersedes_asset_id'):
+        if name in metadata and metadata[name] != before[name]:
+            raise ValueError(f'Use the asset lifecycle operation to change {name}.')
+    changes = {key: metadata[key] for key in _ASSET_METADATA_FIELDS
+               if key in metadata and metadata[key] != before[key]}
+    if not changes:
+        return
+    if 'has_pending_feedback' in changes:
+        changes['has_pending_feedback'] = int(bool(changes['has_pending_feedback']))
+    changes['updated_at'] = utc_now().isoformat(timespec='seconds')
+    assignments = ', '.join(f'{key}=?' for key in changes)
+    with get_connection() as conn:
+        conn.execute(f'UPDATE knowledge_assets SET {assignments} WHERE id=?', (*changes.values(), asset_id))
+        _sync_knowledge_asset_fts(asset_id)
+        after = _get_asset_row(asset_id)
+        log_audit(actor_id, 'UPDATE', 'knowledge_asset', asset_id, before, after, context=context, commit=False)
+        record_item_event('knowledge_asset', asset_id, actor_id, 'Edited',
+                          from_status=before['status'], to_status=after['status'],
+                          summary='Edited asset details.', version=after['version'], context=context, commit=False)
+
+
+def _audit_asset_content(actor_id, table, asset_id, before, after, context):
     if before != after:
-        log_audit(actor_id, 'UPDATE', 'knowledge_asset', asset_id, before, after, context=context)
-        if before and after and before.get('status') != after.get('status'):
-            record_item_event('knowledge_asset', asset_id, actor_id, 'Status Transition', from_status=before.get('status'), to_status=after.get('status'), summary=f"Status changed {before.get('status')} -> {after.get('status')}", version=after.get('version'), context=context)
-        else:
-            record_item_event('knowledge_asset', asset_id, actor_id, 'Edited', from_status=(before or {}).get('status'), to_status=(after or {}).get('status'), summary='Edited asset details.', version=(after or {}).get('version'), context=context)
+        version = _get_asset_row(asset_id)['version']
+        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', table, asset_id,
+                  before, after, context=context, notes=f'version={version}')
 
 
 def update_adr_content(asset_id, payload, actor_id=None, context='Knowledge Assets'):
@@ -1936,12 +1926,11 @@ def update_adr_content(asset_id, payload, actor_id=None, context='Knowledge Asse
             payload.get('references'),
         )
     )
-    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), asset_id))
+    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), asset_id))
     _sync_knowledge_asset_fts(asset_id)
     get_connection().commit()
     after = _get_adr_row(asset_id)
-    if before != after:
-        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', 'adr_content', asset_id, before, after, context=context)
+    _audit_asset_content(actor_id, 'adr_content', asset_id, before, after, context)
 
 
 def update_ka_content(asset_id, payload, actor_id=None, context='Knowledge Assets'):
@@ -1973,12 +1962,11 @@ def update_ka_content(asset_id, payload, actor_id=None, context='Knowledge Asset
             payload.get('references'),
         )
     )
-    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), asset_id))
+    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), asset_id))
     _sync_knowledge_asset_fts(asset_id)
     get_connection().commit()
     after = _get_ka_row(asset_id)
-    if before != after:
-        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', 'ka_content', asset_id, before, after, context=context)
+    _audit_asset_content(actor_id, 'ka_content', asset_id, before, after, context)
 
 
 def update_sop_content(asset_id, payload, actor_id=None, context='Knowledge Assets'):
@@ -2004,12 +1992,11 @@ def update_sop_content(asset_id, payload, actor_id=None, context='Knowledge Asse
             payload.get('references'),
         )
     )
-    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), asset_id))
+    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), asset_id))
     _sync_knowledge_asset_fts(asset_id)
     get_connection().commit()
     after = _get_sop_row(asset_id)
-    if before != after:
-        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', 'sop_content', asset_id, before, after, context=context)
+    _audit_asset_content(actor_id, 'sop_content', asset_id, before, after, context)
 
 
 def update_faq_content(asset_id, payload, actor_id=None, context='Knowledge Assets'):
@@ -2033,12 +2020,11 @@ def update_faq_content(asset_id, payload, actor_id=None, context='Knowledge Asse
             payload.get('related_assets'),
         )
     )
-    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), asset_id))
+    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), asset_id))
     _sync_knowledge_asset_fts(asset_id)
     get_connection().commit()
     after = _get_faq_row(asset_id)
-    if before != after:
-        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', 'faq_content', asset_id, before, after, context=context)
+    _audit_asset_content(actor_id, 'faq_content', asset_id, before, after, context)
 
 
 def update_checklist_content(asset_id, payload, actor_id=None, context='Knowledge Assets'):
@@ -2062,12 +2048,11 @@ def update_checklist_content(asset_id, payload, actor_id=None, context='Knowledg
             payload.get('references'),
         )
     )
-    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), asset_id))
+    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), asset_id))
     _sync_knowledge_asset_fts(asset_id)
     get_connection().commit()
     after = _get_checklist_row(asset_id)
-    if before != after:
-        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', 'checklist_content', asset_id, before, after, context=context)
+    _audit_asset_content(actor_id, 'checklist_content', asset_id, before, after, context)
 
 
 def update_aar_content(asset_id, payload, actor_id=None, context='Knowledge Assets'):
@@ -2095,12 +2080,11 @@ def update_aar_content(asset_id, payload, actor_id=None, context='Knowledge Asse
             payload.get('references'),
         )
     )
-    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), asset_id))
+    c.execute('UPDATE knowledge_assets SET updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), asset_id))
     _sync_knowledge_asset_fts(asset_id)
     get_connection().commit()
     after = _get_aar_row(asset_id)
-    if before != after:
-        log_audit(actor_id, 'CREATE' if before is None else 'UPDATE', 'aar_content', asset_id, before, after, context=context)
+    _audit_asset_content(actor_id, 'aar_content', asset_id, before, after, context)
 
 
 def get_knowledge_asset(asset_id):
@@ -2322,7 +2306,7 @@ def build_viewer_work_queues(*args, **kwargs):
 def log_recent_activity(actor_id, item_type, item_id):
     if not actor_id or item_type not in ('process', 'asset'):
         return
-    ts = datetime.utcnow().isoformat(timespec='seconds')
+    ts = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -2427,7 +2411,7 @@ def get_bookmark_rows(actor_id, limit=200):
 def add_bookmark(actor_id, item_type, item_id):
     if not actor_id or item_type not in ('process', 'asset'):
         return
-    ts = datetime.utcnow().isoformat(timespec='seconds')
+    ts = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -2521,28 +2505,87 @@ def get_recently_reviewed_rows(actor_id, limit=20):
         })
     return out
 
-def update_knowledge_asset_status(asset_id, status, actor_id=None, context='Knowledge Assets'):
-    before = _get_asset_row(asset_id)
-    c = get_connection().cursor()
-    c.execute('UPDATE knowledge_assets SET status=?, updated_at=? WHERE id=?', (status, datetime.utcnow().isoformat(timespec='seconds'), asset_id))
-    _sync_knowledge_asset_fts(asset_id)
-    get_connection().commit()
+class AssetVersionConflict(ValueError):
+    """The chosen revision no longer has an unambiguous published predecessor."""
+
+
+def _require_asset_action(asset, actor_id, action):
+    from policy.governance_policy import get_allowed_actions, normalize_actor, normalize_entity
+
+    row = _get_actor_row(actor_id)
+    if not row:
+        raise PermissionError('An active actor is required.')
+    actor = normalize_actor(actor_id, row['role'], get_access_groups_for_actor(actor_id))
+    allowed, reason = get_allowed_actions(actor, normalize_entity(asset['asset_type'], asset))[action]
+    if not allowed:
+        raise PermissionError(reason)
+
+
+def _write_asset_transition(before, status, actor_id, context, ts):
+    asset_id = before['id']
+    submitted = status == 'Under Review'
+    event_map = {
+        'Under Review': 'Resubmitted' if before['has_pending_feedback'] else 'Submitted for Review',
+        'Published': 'Approved / Published', 'Retired': 'Retired',
+        'Draft': 'Changes Requested', 'Superseded': 'Superseded',
+    }
+    action = {'Published': 'PUBLISH', 'Retired': 'RETIRE', 'Superseded': 'SUPERSEDE'}.get(status, 'STATUS_CHANGE')
+    result = get_connection().execute(
+        'UPDATE knowledge_assets SET status=?, updated_at=?, '
+        'has_pending_feedback=CASE WHEN ? THEN 0 ELSE has_pending_feedback END, '
+        'approved_at=CASE WHEN ? THEN ? ELSE approved_at END WHERE id=? AND status=?',
+        (status, ts, submitted, status == 'Published', ts, asset_id, before['status']),
+    )
+    if result.rowcount != 1:
+        raise AssetVersionConflict('The current asset state changed.')
     after = _get_asset_row(asset_id)
-    action = 'PUBLISH' if status == 'Published' else 'STATUS_CHANGE'
-    if status == 'Retired':
-        action = 'RETIRE'
-    log_audit(actor_id, action, 'knowledge_asset', asset_id, before, after, context=context, notes=f"{(before or {}).get('status')}->{status}")
-    event_map = {'Under Review': 'Submitted for Review', 'Published': 'Approved / Published', 'Retired': 'Retired', 'Draft': 'Resubmitted'}
-    record_item_event('knowledge_asset', asset_id, actor_id, event_map.get(status, 'Status Transition'), from_status=(before or {}).get('status'), to_status=status, summary=f"{(before or {}).get('status')} -> {status}", version=(after or {}).get('version'), context=context)
+    summary = f"{before['status']} -> {status}"
+    log_audit(actor_id, action, 'knowledge_asset', asset_id, before, after,
+              context=context, notes=summary, commit=False)
+    record_item_event('knowledge_asset', asset_id, actor_id, event_map[status],
+                      from_status=before['status'], to_status=status, summary=summary,
+                      version=after['version'], context=context, commit=False)
 
 
-def add_review_comment(item_type, item_id, from_status, to_status, author_actor_id, message):
+def update_knowledge_asset_status(asset_id, status, actor_id=None, context='Knowledge Assets', *, feedback=None):
+    """Review feedback and predecessor supersession commit with the status and its evidence."""
+    action = {'Published': 'approve_publish', 'Under Review': 'submit_for_review',
+              'Draft': 'request_changes', 'Retired': 'retire'}.get(status)
+    if not action or (feedback is not None and status != 'Draft'):
+        raise ValueError('Unsupported asset transition.')
+    before = _get_asset_row(asset_id)
+    if not before:
+        raise ValueError('Asset does not exist.')
+    _require_asset_action(before, actor_id, action)
+    ts = utc_now().isoformat(timespec='seconds')
+    with get_connection() as conn:
+        if feedback is not None:
+            add_review_comment('asset', asset_id, before['status'], 'Draft', actor_id, feedback,
+                               context=context, commit=False)
+        if status == 'Published' and before['supersedes_asset_id'] is not None:
+            # A stale or parallel successor must never silently replace the latest approval.
+            parent = _get_asset_row(before['supersedes_asset_id'])
+            if not parent or parent['status'] != 'Published':
+                raise AssetVersionConflict('The predecessor is no longer published.')
+            while parent:
+                if conn.execute(
+                    "SELECT 1 FROM knowledge_assets WHERE supersedes_asset_id=? AND id<>? AND status='Published'",
+                    (parent['id'], asset_id),
+                ).fetchone():
+                    raise AssetVersionConflict('Conflicting published branches require explicit resolution.')
+                if parent['status'] == 'Published':
+                    _write_asset_transition(parent, 'Superseded', actor_id, context, ts)
+                parent = _get_asset_row(parent['supersedes_asset_id']) if parent['supersedes_asset_id'] else None
+        _write_asset_transition(before, status, actor_id, context, ts)
+
+
+def add_review_comment(item_type, item_id, from_status, to_status, author_actor_id, message, *, context='Governance Queue', commit=True):
     msg = (message or '').strip()
     if len(msg) < 5:
         raise ValueError('Review feedback must be at least 5 characters.')
     if item_type not in ('process', 'asset'):
         raise ValueError('item_type must be "process" or "asset"')
-    ts = datetime.utcnow().isoformat(timespec='seconds')
+    ts = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -2576,9 +2619,11 @@ def add_review_comment(item_type, item_id, from_status, to_status, author_actor_
             ''',
             (ts, author_actor_id, msg, ts, int(item_id)),
         )
-    get_connection().commit()
     entity_type = 'process' if item_type == 'process' else 'knowledge_asset'
-    record_item_event(entity_type, int(item_id), author_actor_id, 'Feedback Added', from_status=from_status, to_status=to_status, summary='Review feedback added.', details=msg, context='Governance Queue')
+    item = _get_process_row(item_id) if item_type == 'process' else _get_asset_row(item_id)
+    record_item_event(entity_type, int(item_id), author_actor_id, 'Feedback Added',
+                      from_status=from_status, to_status=to_status, summary='Review feedback added.',
+                      details=msg, version=(item or {}).get('version'), context=context, commit=commit)
     return ts
 
 
@@ -2587,7 +2632,7 @@ def clear_pending_feedback(item_type, item_id):
     if item_type == 'process':
         c.execute('UPDATE processes SET has_pending_feedback=0 WHERE id=?', (int(item_id),))
     elif item_type == 'asset':
-        c.execute('UPDATE knowledge_assets SET has_pending_feedback=0, updated_at=? WHERE id=?', (datetime.utcnow().isoformat(timespec='seconds'), int(item_id)))
+        c.execute('UPDATE knowledge_assets SET has_pending_feedback=0, updated_at=? WHERE id=?', (utc_now().isoformat(timespec='seconds'), int(item_id)))
     else:
         return
     get_connection().commit()
@@ -2626,114 +2671,102 @@ def get_review_comments(item_type, item_id, limit=25):
 
 
 def mark_knowledge_asset_reviewed(asset_id, actor_id=None, context='Knowledge Assets'):
-    ts = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
-    asset = get_knowledge_asset(asset_id) or {}
-    next_review_date = asset.get('next_review_date')
-    freq = asset.get('review_frequency_months')
+    ts = utc_now().strftime('%Y-%m-%d %H:%M:%S')
+    before = _get_asset_row(asset_id)
+    if not before:
+        raise ValueError('Asset does not exist.')
+    _require_asset_action(before, actor_id, 'mark_reviewed')
+    next_review = before['next_review_date']
     try:
-        freq_int = int(freq) if freq is not None and str(freq).strip() != '' else 0
+        months = int(before['review_frequency_months'] or 0)
     except (TypeError, ValueError):
-        freq_int = 0
-    if freq_int > 0:
-        next_review_date = compute_next_review_date(date.today().strftime('%Y-%m-%d'), freq_int)
-    update_knowledge_asset(asset_id, actor_id=actor_id, context=context, last_reviewed_at=ts, next_review_date=next_review_date)
-    log_audit(actor_id, 'MARK_REVIEWED', 'knowledge_asset', asset_id, None, {'last_reviewed_at': ts, 'next_review_date': next_review_date}, context=context)
-    record_item_event('knowledge_asset', asset_id, actor_id, 'Marked Reviewed', from_status=asset.get('status'), to_status=asset.get('status'), summary='Marked reviewed for periodic review.', version=asset.get('version'), context=context)
+        months = 0
+    if months > 0:
+        next_review = compute_next_review_date(date.today().isoformat(), months)
+    with get_connection() as conn:
+        conn.execute(
+            'UPDATE knowledge_assets SET last_reviewed_at=?, next_review_date=?, updated_at=? WHERE id=?',
+            (ts, next_review, utc_now().isoformat(timespec='seconds'), asset_id),
+        )
+        log_audit(actor_id, 'MARK_REVIEWED', 'knowledge_asset', asset_id, before,
+                  _get_asset_row(asset_id), context=context, commit=False)
+        record_item_event('knowledge_asset', asset_id, actor_id, 'Marked Reviewed',
+                          from_status=before['status'], to_status=before['status'],
+                          summary='Marked reviewed for periodic review.', version=before['version'],
+                          context=context, commit=False)
     return ts
+
+
+_ASSET_CONTENT_TABLES = {
+    'ADR': 'adr_content', 'KA': 'ka_content', 'FAQ': 'faq_content',
+    'SOP': 'sop_content', 'AAR': 'aar_content', 'CHECKLIST': 'checklist_content',
+}
 
 
 def delete_knowledge_asset(asset_id, actor_id=None, context='Knowledge Assets'):
     before = _get_asset_row(asset_id)
     if not before:
         return
-    c = get_connection().cursor()
-    c.execute('DELETE FROM knowledge_assets WHERE id=?', (asset_id,))
-    if _fts_table_exists('knowledge_assets_search_fts'):
-        c.execute('DELETE FROM knowledge_assets_search_fts WHERE asset_id=?', (asset_id,))
-    get_connection().commit()
-    log_audit(actor_id, 'DELETE', 'knowledge_asset', asset_id, before, None, context=context)
-    record_item_event('knowledge_asset', asset_id, actor_id, 'Deleted', from_status=(before or {}).get('status'), to_status=None, summary='Deleted asset.', version=(before or {}).get('version'), context=context)
+    _require_asset_action(before, actor_id, 'delete')
+    with get_connection() as conn:
+        conn.execute('DELETE FROM knowledge_assets WHERE id=?', (asset_id,))
+        for table in (*_ASSET_CONTENT_TABLES.values(), 'ka_feedback'):
+            conn.execute(f'DELETE FROM {table} WHERE asset_id=?', (asset_id,))
+        if _fts_table_exists('knowledge_assets_search_fts'):
+            conn.execute('DELETE FROM knowledge_assets_search_fts WHERE asset_id=?', (asset_id,))
+        log_audit(actor_id, 'DELETE', 'knowledge_asset', asset_id, before, None, context=context, commit=False)
+        record_item_event('knowledge_asset', asset_id, actor_id, 'Deleted', from_status=before['status'],
+                          summary='Deleted asset.', version=before['version'], context=context, commit=False)
+
 
 def clone_adr_asset_version(asset_id, actor_id=None, context='Knowledge Assets', bump_type='minor'):
-    asset = get_knowledge_asset(asset_id)
-    if not asset:
+    """Copy one full set of typed fields. Keep the original current until approval."""
+    source = _get_asset_row(asset_id)
+    if not source:
         return None
-    new_id = insert_knowledge_asset(
-        asset.get('title'),
-        actor_id=actor_id,
-        context=context,
-        asset_type=asset.get('asset_type') or 'ADR',
-        status='Draft',
-        version=_next_version(asset.get('version'), bump_type),
-        process_id=asset.get('process_id'),
-        owner_actor_id=asset.get('owner_actor_id'),
-        validator_actor_id=asset.get('validator_actor_id'),
-        effective_date=asset.get('effective_date'),
-        review_frequency_months=asset.get('review_frequency_months'),
-        next_review_date=asset.get('next_review_date'),
-        classification=asset.get('classification') or 'Internal',
-        access_group_id=asset.get('access_group_id'),
-        tags=asset.get('tags'),
-        preferred_term_ar=asset.get('preferred_term_ar'),
-        preferred_term_fr=asset.get('preferred_term_fr'),
-        synonyms=asset.get('synonyms'),
-        acronyms=asset.get('acronyms'),
-    )
-    cloned_type = (asset.get('asset_type') or 'ADR').upper()
-    if cloned_type == 'KA':
-        update_ka_content(new_id, {
-            'problem': asset.get('problem') or '',
-            'symptoms': asset.get('symptoms') or '',
-            'environment': asset.get('environment') or '',
-            'root_cause': asset.get('root_cause') or '',
-            'resolution_steps': asset.get('resolution_steps') or '',
-            'workarounds': asset.get('workarounds') or '',
-            'verification': asset.get('verification') or '',
-            'references': asset.get('references') or '',
-        }, actor_id=actor_id, context=context)
-    elif cloned_type == 'SOP':
-        update_sop_content(new_id, {
-            'purpose': asset.get('purpose') or '',
-            'scope': asset.get('scope') or '',
-            'responsibilities': asset.get('responsibilities') or '',
-            'procedure_steps': asset.get('procedure_steps') or '',
-            'references': asset.get('references') or '',
-        }, actor_id=actor_id, context=context)
-    elif cloned_type == 'FAQ':
-        update_faq_content(new_id, {
-            'question': asset.get('question') or '',
-            'answer': asset.get('answer') or '',
-            'category': asset.get('category') or '',
-            'related_assets': asset.get('related_assets') or '',
-        }, actor_id=actor_id, context=context)
-    elif cloned_type == 'CHECKLIST':
-        update_checklist_content(new_id, {
-            'checklist_title': asset.get('checklist_title') or '',
-            'checklist_items': asset.get('checklist_items') or '',
-            'checklist_context': asset.get('checklist_context') or '',
-            'references': asset.get('references') or '',
-        }, actor_id=actor_id, context=context)
-    elif cloned_type == 'AAR':
-        update_aar_content(new_id, {
-            'event_description': asset.get('event_description') or '',
-            'what_was_planned': asset.get('what_was_planned') or '',
-            'what_happened': asset.get('what_happened') or '',
-            'lessons_learned': asset.get('lessons_learned') or '',
-            'recommendations': asset.get('recommendations') or '',
-            'references': asset.get('references') or '',
-        }, actor_id=actor_id, context=context)
-    else:
-        update_adr_content(new_id, {
-            'context': asset.get('context') or '',
-            'decision': asset.get('decision') or '',
-            'rationale': asset.get('rationale') or '',
-            'options_considered': asset.get('options_considered') or '',
-            'consequences': asset.get('consequences') or '',
-            'references': asset.get('references') or '',
-        }, actor_id=actor_id, context=context)
-    log_audit(actor_id, 'CLONE_VERSION', 'knowledge_asset', asset_id, {'id': asset_id}, {'new_asset_id': new_id}, context=context)
-    new_row = _get_asset_row(new_id) or {}
-    record_item_event('knowledge_asset', new_id, actor_id, 'New Version Created', from_status=asset.get('status'), to_status=new_row.get('status'), summary=f"New version {new_row.get('version')} created from {asset.get('version')}", details=f"source_id={asset_id}", version=new_row.get('version'), context=context)
+    _require_asset_action(source, actor_id, 'create_new_version')
+    version = _next_version(source['version'], bump_type)
+    ts = utc_now().isoformat(timespec='seconds')
+    table = _ASSET_CONTENT_TABLES[source['asset_type'].upper()]
+    with get_connection() as conn:
+        result = conn.execute(
+            """INSERT INTO knowledge_assets(
+                asset_type, title, status, version, process_id, owner_actor_id, validator_actor_id,
+                effective_date, review_frequency_months, next_review_date, classification,
+                access_group_id, tags, preferred_term_ar, preferred_term_fr, synonyms, acronyms,
+                retention_category, retention_period_years, supersedes_asset_id, created_at, updated_at)
+               SELECT asset_type, title, 'Draft', ?, process_id, owner_actor_id, validator_actor_id,
+                      effective_date, review_frequency_months, next_review_date, classification,
+                      access_group_id, tags, preferred_term_ar, preferred_term_fr, synonyms, acronyms,
+                      retention_category, retention_period_years, id, ?, ?
+               FROM knowledge_assets WHERE id=? AND status='Published'
+               AND NOT EXISTS (SELECT 1 FROM knowledge_assets WHERE supersedes_asset_id=?)""",
+            (version, ts, ts, asset_id, asset_id),
+        )
+        if result.rowcount != 1:
+            raise AssetVersionConflict('This asset already has a successor.')
+        new_id = result.lastrowid
+        # Copy all content columns for this type, including extension fields.
+        cols = [r[1] for r in conn.execute(f'PRAGMA table_info({table})') if r[1] != 'asset_id']
+        names = ', '.join('"' + name.replace('"', '""') + '"' for name in cols)
+        result = conn.execute(
+            f'INSERT INTO {table} (asset_id, {names}) SELECT ?, {names} FROM {table} WHERE asset_id=?',
+            (new_id, asset_id),
+        )
+        if not result.rowcount:
+            conn.execute(f'INSERT INTO {table}(asset_id) VALUES(?)', (new_id,))
+        _sync_knowledge_asset_fts(new_id)
+        child = _get_asset_row(new_id)
+        log_audit(actor_id, 'CREATE', 'knowledge_asset', new_id, None, child, context=context, commit=False)
+        content = conn.execute(f'SELECT * FROM {table} WHERE asset_id=?', (new_id,))
+        log_audit(actor_id, 'CREATE', table, new_id, None, _row_to_dict(content, content.fetchone()),
+                  context=context, notes=f'version={version}', commit=False)
+        log_audit(actor_id, 'CLONE_VERSION', 'knowledge_asset', asset_id,
+                  {'id': asset_id, 'version': source['version']},
+                  {'new_asset_id': new_id, 'version': version}, context=context, commit=False)
+        record_item_event('knowledge_asset', new_id, actor_id, 'New Version Created',
+                          to_status='Draft', summary=f"New version {version} created from {source['version']}",
+                          details=f"source_id={asset_id}", version=version, context=context, commit=False)
     return new_id
 
 
@@ -2741,91 +2774,23 @@ def search_knowledge_assets(query_text, limit=100):
     query = (query_text or '').strip()
     if not query:
         return []
-    c = get_connection().cursor()
-    like_query = f'%{query}%'
-    if _fts_table_exists('knowledge_assets_search_fts'):
-        rows = c.execute(
-            '''
-            SELECT DISTINCT ka.id, ka.asset_type, ka.title, ka.status, ka.version, ka.classification, ka.process_id
-              FROM knowledge_assets ka
-              LEFT JOIN adr_content ac ON ac.asset_id = ka.id
-              LEFT JOIN ka_content kc ON kc.asset_id = ka.id
-             WHERE ka.id IN (
-                    SELECT asset_id
-                      FROM knowledge_assets_search_fts
-                     WHERE knowledge_assets_search_fts MATCH ?
-                 )
-                OR ka.title LIKE ?
-                OR COALESCE(ka.tags,'') LIKE ?
-                OR COALESCE(ka.synonyms,'') LIKE ?
-                OR COALESCE(ka.acronyms,'') LIKE ?
-                OR COALESCE(ka.preferred_term_ar,'') LIKE ?
-                OR COALESCE(ka.preferred_term_fr,'') LIKE ?
-                OR COALESCE(ac.context,'') LIKE ?
-                OR COALESCE(ac.decision,'') LIKE ?
-                OR COALESCE(ac.rationale,'') LIKE ?
-                OR COALESCE(ac.options_considered,'') LIKE ?
-                OR COALESCE(ac.consequences,'') LIKE ?
-                OR COALESCE(ac."references",'') LIKE ?
-                OR COALESCE(kc.problem,'') LIKE ?
-                OR COALESCE(kc.symptoms,'') LIKE ?
-                OR COALESCE(kc.environment,'') LIKE ?
-                OR COALESCE(kc.root_cause,'') LIKE ?
-                OR COALESCE(kc.resolution_steps,'') LIKE ?
-                OR COALESCE(kc.workarounds,'') LIKE ?
-                OR COALESCE(kc.verification,'') LIKE ?
-                OR COALESCE(kc."references",'') LIKE ?
-             ORDER BY ka.updated_at DESC, ka.id DESC
-             LIMIT ?
-            ''',
-            tuple([query] + ([like_query] * 20) + [int(limit)])
-        ).fetchall()
-    else:
-        rows = c.execute(
-            '''
-            SELECT DISTINCT ka.id, ka.asset_type, ka.title, ka.status, ka.version, ka.classification, ka.process_id
-              FROM knowledge_assets ka
-              LEFT JOIN adr_content ac ON ac.asset_id = ka.id
-              LEFT JOIN ka_content kc ON kc.asset_id = ka.id
-             WHERE ka.title LIKE ?
-                OR COALESCE(ka.tags,'') LIKE ?
-                OR COALESCE(ka.synonyms,'') LIKE ?
-                OR COALESCE(ka.acronyms,'') LIKE ?
-                OR COALESCE(ka.preferred_term_ar,'') LIKE ?
-                OR COALESCE(ka.preferred_term_fr,'') LIKE ?
-                OR COALESCE(ac.context,'') LIKE ?
-                OR COALESCE(ac.decision,'') LIKE ?
-                OR COALESCE(ac.rationale,'') LIKE ?
-                OR COALESCE(ac.options_considered,'') LIKE ?
-                OR COALESCE(ac.consequences,'') LIKE ?
-                OR COALESCE(ac."references",'') LIKE ?
-                OR COALESCE(kc.problem,'') LIKE ?
-                OR COALESCE(kc.symptoms,'') LIKE ?
-                OR COALESCE(kc.environment,'') LIKE ?
-                OR COALESCE(kc.root_cause,'') LIKE ?
-                OR COALESCE(kc.resolution_steps,'') LIKE ?
-                OR COALESCE(kc.workarounds,'') LIKE ?
-                OR COALESCE(kc.verification,'') LIKE ?
-                OR COALESCE(kc."references",'') LIKE ?
-             ORDER BY ka.updated_at DESC, ka.id DESC
-             LIMIT ?
-            ''',
-            tuple(([like_query] * 20) + [int(limit)])
-        ).fetchall()
-    return [
-        {
-            'asset_id': r[0], 'asset_type': r[1], 'title': r[2], 'status': r[3], 'version': r[4],
-            'classification': r[5], 'process_id': r[6]
-        }
-        for r in rows
-    ]
+    from data.search_terms import asset_search
+    return asset_search(get_connection(), query, limit, _fts_table_exists('knowledge_assets_search_fts'))
 
 
-def mark_process_reviewed(process_id, actor_id=None, context='Process Form'):
-    ts = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+def mark_process_reviewed(process_id, actor_id=None, context='Process Form', *, strict=False):
+    ts = utc_now().strftime('%Y-%m-%d %H:%M:%S')
     before = _get_process_row(process_id)
     if not before:
-        return ts
+        raise ValueError('Process does not exist')
+    from governance import can_actor_mark_reviewed
+    role = get_employee_role(actor_id)
+    allowed, reason = can_actor_mark_reviewed(actor_id, role, 'Process', before)
+    # Keep the storage API compatible with the original unscheduled
+    # confirmation fixture. Every application route requires a schedule.
+    if not allowed and (strict or reason != 'next_review_date_missing'
+                        or before['validator_actor_id'] != actor_id):
+        raise PermissionError(reason)
     next_review_date = before.get('next_review_date')
     freq = before.get('review_frequency_months')
     try:
@@ -2834,12 +2799,16 @@ def mark_process_reviewed(process_id, actor_id=None, context='Process Form'):
         freq_int = 0
     if freq_int > 0:
         next_review_date = compute_next_review_date(date.today().strftime('%Y-%m-%d'), freq_int)
-    c = get_connection().cursor()
-    c.execute('UPDATE processes SET last_reviewed_at=?, next_review_date=? WHERE id=?', (ts, next_review_date, process_id))
-    get_connection().commit()
-    after = _get_process_row(process_id)
-    log_audit(actor_id, 'MARK_REVIEWED', 'process', process_id, before, after, context=context, notes='Manual review confirmation')
-    record_item_event('process', process_id, actor_id, 'Marked Reviewed', from_status=(after or {}).get('status'), to_status=(after or {}).get('status'), summary='Marked reviewed for periodic review.', version=(after or {}).get('version'), context=context)
+    with get_connection() as conn:
+        conn.execute('UPDATE processes SET last_reviewed_at=?, next_review_date=? WHERE id=?',
+                     (ts, next_review_date, process_id))
+        after = _get_process_row(process_id)
+        log_audit(actor_id, 'MARK_REVIEWED', 'process', process_id, before, after,
+                  context=context, notes='Manual review confirmation', commit=False)
+        record_item_event('process', process_id, actor_id, 'Marked Reviewed',
+                          from_status=before['status'], to_status=after['status'],
+                          summary='Marked reviewed for periodic review.', version=after['version'],
+                          context=context, commit=False)
     return ts
 
 
@@ -2861,7 +2830,7 @@ def insert_ka_feedback(actor_id, asset_id, query_text, helpful, notes=''):
         VALUES(?,?,?,?,?,?)
         ''',
         (
-            datetime.utcnow().isoformat(timespec='seconds'),
+            utc_now().isoformat(timespec='seconds'),
             actor_id,
             asset_id,
             query_text,
@@ -2902,22 +2871,112 @@ def compute_next_review_date(effective_date, freq_months):
     return f'{year:04d}-{month:02d}-{day:02d}'
 
 
-def update_process_status(process_id, status, actor_id=None, timestamp=None, context='Process Form'):
-    ts = timestamp or datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
-    before = _get_process_row(process_id)
-    c = get_connection().cursor()
-    if status == 'Published':
-        c.execute('UPDATE processes SET status=?, approved_at=? WHERE id=?', (status, ts, process_id))
-    elif status == 'Retired':
-        c.execute('UPDATE processes SET status=?, retired_at=? WHERE id=?', (status, ts, process_id))
-    else:
-        c.execute('UPDATE processes SET status=? WHERE id=?', (status, process_id))
-    get_connection().commit()
-    after = _get_process_row(process_id)
-    action = 'PUBLISH' if status == 'Published' else 'STATUS_CHANGE'
-    log_audit(actor_id, action, 'process', process_id, before, after, context=context, notes=f"{(before or {}).get('status')}->{status}")
-    event_map = {'Under Review': 'Submitted for Review', 'Published': 'Approved / Published', 'Retired': 'Retired', 'Draft': 'Resubmitted'}
-    record_item_event('process', process_id, actor_id, event_map.get(status, 'Status Transition'), from_status=(before or {}).get('status'), to_status=status, summary=f"{(before or {}).get('status')} -> {status}", version=(after or {}).get('version'), context=context)
+def update_process_status(process_id, status, actor_id=None, timestamp=None, context='Process Form',
+                          *, feedback=None, strict=False):
+    """Publish, supersede and enqueue impact reviews in a single transaction.
+
+    Application callers use services.process_service with strict=True. The
+    original storage API also supports importing a first approval by its
+    assigned validator or an administrator without replaying the UI workflow.
+    """
+    from data.process_impact import enqueue_impacts
+    from governance import (
+        can_approve_publish, can_request_changes_entity,
+        can_retire_entity, can_submit_for_review,
+    )
+    if feedback is not None and status != 'Draft':
+        raise ValueError('Feedback belongs to a return to Draft')
+    ts = timestamp or utc_now().strftime('%Y-%m-%d %H:%M:%S')
+    conn = get_connection()
+    with conn:
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        before = _get_process_row(process_id)
+        if not before or before['status'] == status:
+            if strict:
+                raise ValueError('No matching process transition')
+            return
+        role = get_employee_role(actor_id)
+        if status == 'Published':
+            previous_id = before.get('supersedes_process_id')
+            # The legacy storage API cannot approve a revision, a withdrawn
+            # record, or a first version on behalf of an unassigned reviewer.
+            initial_import = (
+                not strict and previous_id is None and before['status'] == 'Draft'
+                and (role == 'Admin' or (role == 'Reviewer' and before['validator_actor_id'] == actor_id))
+            )
+            if not initial_import and not can_approve_publish(before, actor_id, role):
+                raise PermissionError('Approval requires a complete, assigned submission')
+            if previous_id is not None:
+                previous = _get_process_row(previous_id)
+                # A v1.0.0 draft may already have marked its parent Superseded.
+                # Allow that lineage only if it has no competing published revision.
+                if not previous or previous['status'] not in ('Published', 'Superseded') or conn.execute(
+                    """SELECT 1 FROM processes WHERE supersedes_process_id=? AND id<>?
+                       AND status IN ('Published','Superseded','Retired')""",
+                    (previous_id, process_id),
+                ).fetchone():
+                    raise ValueError('Source procedure is no longer current')
+                if previous['status'] == 'Published':
+                    conn.execute("UPDATE processes SET status='Superseded' WHERE id=?", (previous_id,))
+                    log_audit(actor_id, 'SUPERSEDE', 'process', previous_id, previous,
+                              _get_process_row(previous_id), context=context, commit=False)
+                    record_item_event(
+                        'process', previous_id, actor_id, 'Superseded',
+                        from_status='Published', to_status='Superseded',
+                        summary='Replaced by an approved procedure revision.',
+                        details=f'successor_id={process_id}', version=previous['version'],
+                        context=context, timestamp=ts, commit=False,
+                    )
+                enqueue_impacts(previous_id, process_id, actor_id, ts)
+            conn.execute('UPDATE processes SET status=?, approved_at=? WHERE id=?', (status, ts, process_id))
+        elif status == 'Retired':
+            allowed, reason = can_retire_entity('Process', before, actor_id, role)
+            if not allowed:
+                raise PermissionError(reason)
+            if pending_process_revision(process_id):
+                raise ValueError('Complete or discard the pending revision before retirement')
+            conn.execute('UPDATE processes SET status=?, retired_at=? WHERE id=?', (status, ts, process_id))
+            if before['status'] == 'Published':
+                enqueue_impacts(process_id, None, actor_id, ts)
+        elif status == 'Under Review':
+            if not can_submit_for_review(before, actor_id, role):
+                raise PermissionError('Only an authorised editor or administrator can submit a draft')
+            conn.execute('UPDATE processes SET status=?, has_pending_feedback=0 WHERE id=?',
+                         (status, process_id))
+        elif status == 'Draft':
+            allowed, reason = can_request_changes_entity('Process', before, actor_id, role)
+            if not allowed:
+                raise PermissionError(reason)
+            if strict and feedback is None:
+                raise ValueError('Requesting changes requires feedback')
+            if feedback is not None:
+                add_review_comment('process', process_id, before['status'], status, actor_id,
+                                   feedback, context=context, commit=False)
+            conn.execute('UPDATE processes SET status=? WHERE id=?', (status, process_id))
+        else:
+            raise ValueError('Invalid process transition')
+        after = _get_process_row(process_id)
+        action = {'Published': 'PUBLISH', 'Retired': 'RETIRE'}.get(status, 'STATUS_CHANGE')
+        summary = f"{before['status']} -> {status}"
+        log_audit(actor_id, action, 'process', process_id, before, after,
+                  context=context, notes=summary, commit=False)
+        event = {'Under Review': 'Submitted for Review', 'Published': 'Approved / Published',
+                 'Retired': 'Retired', 'Draft': 'Returned to Draft'}[status]
+        if status == 'Draft' and before['status'] == 'Under Review':
+            event = 'Changes Requested'
+        if status == 'Under Review' and before['last_feedback_at']:
+            event = 'Resubmitted'
+        record_item_event('process', process_id, actor_id, event,
+                          from_status=before['status'], to_status=status, summary=summary,
+                          version=after['version'], context=context, timestamp=ts, commit=False)
+
+
+def pending_process_revision(process_id):
+    return bool(get_connection().execute(
+        """SELECT 1 FROM processes WHERE supersedes_process_id=?
+           AND status IN ('Draft','Under Review') LIMIT 1""", (process_id,),
+    ).fetchone())
 
 
 def _next_version(version_text, bump_type='minor'):
@@ -2935,50 +2994,50 @@ def _next_version(version_text, bump_type='minor'):
 
 
 def clone_process_with_tasks(process_id, bump_type='minor', actor_id=None, context='Process Form'):
-    proc = get_process_by_id(process_id)
-    if not proc:
-        return None
+    """Prepare a revision without changing the currently approved procedure."""
+    from governance import can_create_new_version, can_view_process
+    conn = get_connection()
+    with conn:
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        proc = get_process_by_id(process_id)
+        if not proc:
+            return None
+        role = normalize_role((_get_actor_row(actor_id) or {}).get('role'))
+        if not (can_view_process(proc, actor_id, role)[0] and can_create_new_version(proc, actor_id, role)):
+            raise PermissionError('Creating a revision requires an authorised editor or administrator')
+        if pending_process_revision(process_id):
+            raise ValueError('This procedure already has a pending revision')
+        version = _next_version(proc['version'], bump_type)
+        base_name = f"{proc['name']} ({version})"
+        new_name = base_name
+        suffix = 2
+        while conn.execute('SELECT 1 FROM processes WHERE name=?', (new_name,)).fetchone():
+            new_name = f'{base_name}-{suffix}'
+            suffix += 1
+        copied = {key: proc[key] for key in (
+            'owner_actor_id', 'validator_actor_id', 'classification', 'access_group_id',
+            'effective_date', 'review_frequency_months', 'next_review_date',
+            'institution', 'department',
+        )}
+        new_id = insert_process(
+            new_name, proc.get('description') or '', status='Draft', version=version,
+            supersedes_process_id=process_id, actor_id=actor_id, context=context,
+            commit=False, **copied,
+        )
+        for task in get_process_tasks_raw(process_id):
+            insert_task(new_id, task['actor_id'], task['category'], task['subtype'], task['label'],
+                        classification=task['classification'], access_group_id=task['access_group_id'],
+                        actor_id=actor_id, context=context, commit=False)
+        log_audit(actor_id, 'CLONE', 'process', process_id, _get_process_row(process_id),
+                  _get_process_row(new_id), context=context, commit=False)
+        record_item_event(
+            'process', new_id, actor_id, 'New Version Created', to_status='Draft',
+            summary=f"Draft {version} created from {proc['version']}.",
+            details=f'source_id={process_id}', version=version, context=context, commit=False,
+        )
+        return new_id
 
-    new_name = f"{proc['name']} ({_next_version(proc.get('version'), bump_type)})"
-    base_name = new_name
-    suffix = 2
-    c = get_connection().cursor()
-    while c.execute('SELECT 1 FROM processes WHERE name=?', (new_name,)).fetchone():
-        new_name = f'{base_name}-{suffix}'
-        suffix += 1
-
-    new_id = insert_process(
-        new_name,
-        proc.get('description') or '',
-        status='Draft',
-        version=_next_version(proc.get('version'), bump_type),
-        supersedes_process_id=process_id,
-        owner_actor_id=proc.get('owner_actor_id'),
-        validator_actor_id=proc.get('validator_actor_id'),
-        classification=proc.get('classification') or 'Internal',
-        access_group_id=proc.get('access_group_id'),
-        actor_id=actor_id,
-        context=context,
-    )
-
-    rows = c.execute(
-        'SELECT actor_id, category, subtype, label, classification, access_group_id FROM tasks WHERE process_id=? ORDER BY id',
-        (process_id,)
-    ).fetchall()
-    for aid, cat, sub, label, classification, access_group_id in rows:
-        insert_task(new_id, aid, cat, sub, label, classification=classification, access_group_id=access_group_id, actor_id=actor_id, context=context)
-
-    old_before = _get_process_row(process_id)
-    c.execute('UPDATE processes SET status=? WHERE id=? AND status=?', ('Superseded', process_id, 'Published'))
-    get_connection().commit()
-    old_after = _get_process_row(process_id)
-    log_audit(actor_id, 'CLONE', 'process', process_id, old_before, old_after, context=context, notes=f'old_id={process_id}, new_id={new_id}')
-    log_audit(actor_id, 'SUPERSEDE_LINK', 'process', new_id, {'supersedes_process_id': process_id}, _get_process_row(new_id), context=context)
-    new_row = _get_process_row(new_id) or {}
-    record_item_event('process', new_id, actor_id, 'New Version Created', from_status=(old_before or {}).get('status'), to_status=new_row.get('status'), summary=f"New version {new_row.get('version')} created from {(old_before or {}).get('version')}", details=f"source_id={process_id}", version=new_row.get('version'), context=context)
-    if old_after and old_before and old_after.get('status') != old_before.get('status'):
-        record_item_event('process', process_id, actor_id, 'Superseded', from_status=old_before.get('status'), to_status=old_after.get('status'), summary='Superseded by newer version.', version=old_after.get('version'), context=context)
-    return new_id
 
 def get_process_name(pid):
     c = get_connection().cursor()
@@ -2986,18 +3045,19 @@ def get_process_name(pid):
     r = c.fetchone()
     return r[0] if r else str(pid)
 
-def insert_task(pid, aid, category, subtype, label, classification='Internal', access_group_id=None, actor_id=None, context='Process Form'):
+def insert_task(pid, aid, category, subtype, label, classification='Internal', access_group_id=None, actor_id=None, context='Process Form', *, commit=True):
     c = get_connection().cursor()
     c.execute('''
       INSERT INTO tasks(process_id, actor_id, category, subtype, label, classification, access_group_id)
       VALUES(?,?,?,?,?,?,?)
     ''', (pid, aid, category, subtype, label, classification or 'Internal', access_group_id))
-    get_connection().commit()
     task_id = c.lastrowid
     compact = _get_task_row(task_id)
     if compact:
         compact.pop('process_id', None)
-    log_audit(actor_id, 'CREATE', 'task', task_id, None, compact, context=context, notes=f'process_id={pid}')
+    log_audit(actor_id, 'CREATE', 'task', task_id, None, compact, context=context, notes=f'process_id={pid}', commit=False)
+    if commit:
+        get_connection().commit()
     return task_id
 
 def get_tasks_by_process(pid):
@@ -3214,17 +3274,31 @@ def rewrite_process_tasks(process_id, task_rows, actor_id=None, context='Process
 
 
 def delete_process_cascade(process_id, actor_id=None, context='Process Form'):
+    """Delete only unreferenced drafts, including tasks and FTS in the same transaction."""
+    from data.process_impact import process_is_referenced
+    from governance import can_delete_process, can_view_process
     conn = get_connection()
-    c = conn.cursor()
-    before_proc = _get_process_row(process_id)
-    before_tasks = get_process_tasks_raw(process_id)
-    c.execute('DELETE FROM tasks WHERE process_id=?', (process_id,))
-    c.execute('DELETE FROM processes WHERE id=?', (process_id,))
-    if _fts_table_exists('process_search_fts'):
-        c.execute('DELETE FROM process_search_fts WHERE process_id=?', (process_id,))
-    conn.commit()
-    log_audit(actor_id, 'DELETE', 'process', process_id, before_proc, None, context=context, notes=f'tasks_deleted={len(before_tasks)}')
-    record_item_event('process', process_id, actor_id, 'Deleted', from_status=(before_proc or {}).get('status'), to_status=None, summary='Deleted process.', details=f'tasks_deleted={len(before_tasks)}', version=(before_proc or {}).get('version'), context=context)
+    with conn:
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        before_proc = _get_process_row(process_id)
+        if not before_proc:
+            return False
+        role = normalize_role((_get_actor_row(actor_id) or {}).get('role'))
+        if not (can_delete_process(before_proc, actor_id, role)
+                and can_view_process(before_proc, actor_id, role)[0]):
+            raise PermissionError('Only the owning editor or administrator can delete a draft')
+        if process_is_referenced(process_id):
+            raise sqlite3.IntegrityError('Process is still referenced')
+        count = conn.execute('DELETE FROM tasks WHERE process_id=?', (process_id,)).rowcount
+        conn.execute('DELETE FROM processes WHERE id=?', (process_id,))
+        _sync_process_fts(process_id)
+        log_audit(actor_id, 'DELETE', 'process', process_id, before_proc, None,
+                  context=context, notes=f'tasks_deleted={count}', commit=False)
+        record_item_event('process', process_id, actor_id, 'Deleted', from_status='Draft',
+                          summary='Deleted process.', details=f'tasks_deleted={count}',
+                          version=before_proc['version'], context=context, commit=False)
+        return True
 
 
 def get_strategy(strategy_id):
@@ -3260,7 +3334,7 @@ def list_strategies(limit=100):
 
 
 def create_strategy(data, actor_id=None, context='KM Strategy'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3301,7 +3375,7 @@ def update_strategy(strategy_id, data, actor_id=None, context='KM Strategy'):
     before = get_strategy(strategy_id)
     if not before:
         return False
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     merged = dict(before)
     merged.update(data or {})
     c = get_connection().cursor()
@@ -3336,7 +3410,7 @@ def update_strategy(strategy_id, data, actor_id=None, context='KM Strategy'):
 
 
 def add_strategy_review_log(strategy_id, actor_id, action, comments='', resulting_status=None, context='KM Strategy'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3354,7 +3428,7 @@ def transition_strategy_status(strategy_id, new_status, actor_id=None, comments=
     before = get_strategy(strategy_id)
     if not before:
         return False
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     if new_status == 'Active':
         c.execute(
@@ -3387,7 +3461,7 @@ def transition_strategy_status(strategy_id, new_status, actor_id=None, comments=
 
 
 def _insert_strategy_child(table_name, strategy_id, field_payload, actor_id=None, context='KM Strategy'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     payload = dict(field_payload or {})
     payload['strategy_id'] = int(strategy_id)
     payload['created_at'] = now
@@ -3426,7 +3500,7 @@ def _update_strategy_child(table_name, row_id, field_payload, actor_id=None, con
     payload = {k: v for k, v in (field_payload or {}).items() if k not in _STRATEGY_CHILD_PROTECTED_COLUMNS}
     if not payload:
         return False
-    payload['updated_at'] = datetime.utcnow().isoformat(timespec='seconds')
+    payload['updated_at'] = utc_now().isoformat(timespec='seconds')
     assignments = ', '.join(f'{col}=?' for col in payload.keys())
     c.execute(
         f'UPDATE {table_name} SET {assignments} WHERE id=?',
@@ -3540,7 +3614,7 @@ def _split_roles_csv(role_csv):
 
 
 def create_onboarding_item(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3593,7 +3667,7 @@ def list_onboarding_items_for_actor(actor_id=None, role='Viewer'):
 
 
 def mark_onboarding_complete(actor_id, onboarding_item_id, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3609,7 +3683,7 @@ def mark_onboarding_complete(actor_id, onboarding_item_id, context='Sharing & Cu
 
 
 def create_contribution_routine(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3641,7 +3715,7 @@ def create_contribution_routine(data, actor_id=None, context='Sharing & Culture'
 
 
 def add_routine_participant(routine_id, actor_id, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3679,7 +3753,7 @@ def list_active_routines_for_actor(actor_id=None, role='Viewer'):
 
 
 def create_community_group(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3705,7 +3779,7 @@ def create_community_group(data, actor_id=None, context='Sharing & Culture'):
 
 
 def add_community_member(community_id, actor_id, role_label='Member', context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3737,7 +3811,7 @@ def list_communities(active_only=False):
 
 
 def add_community_highlight(community_id, data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3774,7 +3848,7 @@ def list_community_highlights(community_id, limit=20):
 
 
 def create_feedback_entry(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3839,7 +3913,7 @@ def set_feedback_status(feedback_id, status, assigned_to_actor_id=None, resoluti
     if not before:
         return False
     before = _row_to_dict(c, before)
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c.execute(
         '''
         UPDATE km_feedback_entries
@@ -3855,7 +3929,7 @@ def set_feedback_status(feedback_id, status, assigned_to_actor_id=None, resoluti
 
 
 def create_feedback_item(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -3951,7 +4025,7 @@ def set_feedback_item_status(feedback_item_id, status, resolution_text='', actor
     if not before:
         return False
     before = _row_to_dict(c, before)
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     resolved_at = now if status in ('Resolved', 'Rejected') else None
     c.execute(
         '''
@@ -3968,7 +4042,7 @@ def set_feedback_item_status(feedback_item_id, status, resolution_text='', actor
 
 
 def create_feedback_promotion(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     feedback_id = int(data.get('feedback_entry_id'))
     c = get_connection().cursor()
     feedback = c.execute('SELECT * FROM km_feedback_entries WHERE id=?', (feedback_id,)).fetchone()
@@ -4066,7 +4140,7 @@ def set_feedback_promotion_status(
     if not before_row:
         return False
     before = _row_to_dict(c, before_row)
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     decided_at = before.get('decided_at')
     closed_at = before.get('closed_at')
     if status in ('Approved', 'Rejected', 'Executed') and not decided_at:
@@ -4176,7 +4250,7 @@ def set_audit_input_disposition(
     if not row:
         return False
     before = _row_to_dict(c, row)
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     reviewed_at = before.get('reviewed_at') or now
     status = before.get('status') or 'Open Signal'
     closed_at = before.get('closed_at')
@@ -4217,7 +4291,7 @@ def _create_audit_input_from_promotion(promotion_id, payload, actor_id=None, con
     promotion = get_feedback_promotion(promotion_id)
     if not promotion:
         raise ValueError('Promotion not found.')
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -4263,7 +4337,7 @@ def _create_strategy_candidate_from_promotion(promotion_id, payload, actor_id=No
     promotion = get_feedback_promotion(promotion_id)
     if not promotion:
         raise ValueError('Promotion not found.')
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -4308,7 +4382,7 @@ def _create_improvement_action_from_promotion(promotion_id, payload, actor_id=No
     promotion = get_feedback_promotion(promotion_id)
     if not promotion:
         raise ValueError('Promotion not found.')
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -4426,7 +4500,7 @@ def set_strategy_candidate_disposition(candidate_id, disposition, actor_id=None,
     if not row:
         return False
     before = _row_to_dict(c, row)
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     incorporated_at = before.get('incorporated_at')
     if disposition == 'Incorporated':
         incorporated_at = now
@@ -4500,7 +4574,7 @@ def set_improvement_action_status(
     if not row:
         return False
     before = _row_to_dict(c, row)
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     closed_at = before.get('closed_at')
     if status in ('Done', 'Closed'):
         closed_at = now
@@ -4568,7 +4642,7 @@ def get_feedback_promotion_metrics_snapshot():
 
 
 def create_recognition_entry(data, actor_id=None, context='Sharing & Culture'):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -4656,7 +4730,7 @@ def update_onboarding_item(item_id, data, actor_id=None, context='Sharing & Cult
         return False
     merged = dict(before)
     merged.update(data or {})
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c.execute(
         '''
         UPDATE km_onboarding_items
@@ -4709,7 +4783,7 @@ def update_contribution_routine(routine_id, data, actor_id=None, context='Sharin
         return False
     merged = dict(before)
     merged.update(data or {})
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c.execute(
         '''
         UPDATE km_contribution_routines
@@ -4790,7 +4864,7 @@ def update_community_group(community_id, data, actor_id=None, context='Sharing &
         return False
     merged = dict(before)
     merged.update(data or {})
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c.execute(
         '''
         UPDATE km_community_groups
@@ -5022,7 +5096,7 @@ def insert_governance_decision(data):
     """Insert a new governance decision. data is a dict with keys matching table columns."""
     conn = get_connection()
     c = conn.cursor()
-    now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    now = utc_now().strftime('%Y-%m-%d %H:%M:%S')
     c.execute(
         '''INSERT INTO governance_decisions
                (date, decision_summary, rationale, owner_actor_id, due_date,
@@ -5078,7 +5152,7 @@ def update_governance_decision(decision_id, data):
     """Update fields of an existing governance decision."""
     conn = get_connection()
     c = conn.cursor()
-    now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    now = utc_now().strftime('%Y-%m-%d %H:%M:%S')
     c.execute(
         '''UPDATE governance_decisions
               SET date=?, decision_summary=?, rationale=?, owner_actor_id=?,
@@ -5102,7 +5176,7 @@ def insert_governance_meeting(data):
     """Insert a new governance meeting record."""
     conn = get_connection()
     c = conn.cursor()
-    now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    now = utc_now().strftime('%Y-%m-%d %H:%M:%S')
     attendees = data.get('attendees')
     if isinstance(attendees, (list, tuple)):
         attendees = json.dumps(attendees)
@@ -5234,7 +5308,7 @@ def _migrate_km_raci_matrix_schema():
     )
     existing = c.execute('SELECT COUNT(*) FROM km_raci_matrix').fetchone()[0]
     if existing == 0:
-        now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        now = utc_now().strftime('%Y-%m-%d %H:%M:%S')
         for row in _RACI_BASELINE_ACTIVITIES:
             c.execute(
                 '''INSERT INTO km_raci_matrix
@@ -5267,7 +5341,7 @@ def update_raci_entry(entry_id, data):
     """Update fields (activity and/or role columns) of an existing RACI entry."""
     conn = get_connection()
     c = conn.cursor()
-    now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    now = utc_now().strftime('%Y-%m-%d %H:%M:%S')
     allowed = ('activity',) + _RACI_ROLE_COLUMNS
     assignments = []
     values = []
@@ -5291,7 +5365,7 @@ def insert_raci_entry(data):
     """Insert a new custom RACI activity row."""
     conn = get_connection()
     c = conn.cursor()
-    now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    now = utc_now().strftime('%Y-%m-%d %H:%M:%S')
     c.execute(
         '''INSERT INTO km_raci_matrix
                (activity, sponsor, gov_committee, km_lead, process_owner,
@@ -5423,7 +5497,7 @@ def insert_km_knowledge_map_entry(
     criticality, current_state, gap_description, capture_priority,
     notes, created_by_actor_id,
 ):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -5478,7 +5552,7 @@ def list_km_knowledge_map_entries(criticality='', process_id=None):
 
 
 def update_km_knowledge_map_entry(entry_id, actor_id, **fields):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     allowed = {
         'process_id', 'knowledge_domain', 'knowledge_holder_actor_id',
         'criticality', 'current_state', 'gap_description', 'capture_priority', 'notes',
@@ -5511,7 +5585,7 @@ def insert_km_risk_register_entry(
     impact, mitigation, owner_actor_id, status, linked_process_id,
     created_by_actor_id,
 ):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -5564,7 +5638,7 @@ def list_km_risk_register_entries(status=''):
 
 
 def update_km_risk_register_entry(entry_id, actor_id, **fields):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     allowed = {
         'knowledge_domain', 'risk_description', 'risk_type', 'likelihood',
         'impact', 'mitigation', 'owner_actor_id', 'status', 'linked_process_id',
@@ -5590,7 +5664,7 @@ def delete_km_risk_register_entry(entry_id):
 
 
 def insert_km_risk_status_change(risk_id, from_status, to_status, rationale, changed_by_actor_id):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -5661,7 +5735,7 @@ def list_km_risk_status_history(risk_id):
 def insert_km_questionnaire_response(
     respondent_actor_id, question_key, question_text, response, score, notes, audit_date,
 ):
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     c = get_connection().cursor()
     c.execute(
         '''
@@ -5734,7 +5808,7 @@ def insert_km_audit_assessment(assessor_actor_id, responses, created_at=None):
             except (TypeError, ValueError):
                 continue
     avg = (sum(scores) / len(scores)) if scores else 0.0
-    ts = created_at or datetime.utcnow().isoformat(timespec='seconds')
+    ts = created_at or utc_now().isoformat(timespec='seconds')
 
     c = get_connection().cursor()
     c.execute(
@@ -5885,7 +5959,7 @@ def _migrate_kpi_annex_f_schema():
 
 def insert_kpi_actual(data):
     """Insert a new KPI actual reading. data is a dict with keys matching table columns."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     c = conn.cursor()
     c.execute(
@@ -5943,7 +6017,7 @@ def list_kpi_actuals(period_filter=None, metric_filter=None, limit=200):
 
 def insert_monthly_review(data):
     """Insert a new monthly review record. data is a dict with keys matching table columns."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     c = conn.cursor()
     c.execute(
@@ -6008,7 +6082,7 @@ def list_evidence_pack_checks():
 
 def upsert_evidence_pack_check(check_item, is_satisfied, reference, notes, actor_id):
     """Update an evidence pack check item by its check_item text."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     c = conn.cursor()
     c.execute(
@@ -6101,7 +6175,7 @@ def _migrate_annex_e_schema():
 
 def upsert_sensitive_data_check(asset_id, data):
     """Insert or replace the sensitive data check record for an asset."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     c = conn.cursor()
     existing = c.execute(
@@ -6151,7 +6225,7 @@ def get_sensitive_data_check(asset_id):
 
 def insert_access_log_entry(actor_id, asset_type, asset_id, classification, access_action):
     """Record an access event for a Confidential or Restricted asset."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     conn.execute(
         '''
@@ -6208,7 +6282,7 @@ def list_access_log(asset_id=None, actor_id=None, limit=200, offset=0,
 
 def insert_legal_handling_entry(data):
     """Insert a new legal handling decision log entry."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     conn.execute(
         '''
@@ -6306,7 +6380,7 @@ def update_legal_handling_status(entry_id, status, rationale=None, actor_id=None
     Records who changed the status, when, and an optional rationale.
     Logs to audit.
     """
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     c = conn.cursor()
     before_row = c.execute(
@@ -6431,7 +6505,7 @@ def list_deployment_checklist(phase_filter=None):
 
 def update_deployment_check(check_id, is_completed, actor_id, evidence_reference, notes):
     """Update completion state and metadata for a deployment checklist item."""
-    now = datetime.utcnow().isoformat(timespec='seconds') if is_completed else None
+    now = utc_now().isoformat(timespec='seconds') if is_completed else None
     conn = get_connection()
     conn.execute(
         '''
@@ -6452,7 +6526,7 @@ def update_deployment_check(check_id, is_completed, actor_id, evidence_reference
 
 def insert_maturity_assessment(data):
     """Insert a new maturity assessment record."""
-    now = datetime.utcnow().isoformat(timespec='seconds')
+    now = utc_now().isoformat(timespec='seconds')
     conn = get_connection()
     conn.execute(
         '''

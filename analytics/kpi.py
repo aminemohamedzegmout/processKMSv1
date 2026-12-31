@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from data.clock import utc_now
 from datetime import datetime, timedelta
 from statistics import median
 from typing import Optional
@@ -102,7 +103,7 @@ def get_monthly_review_snapshot():
     ).fetchall()
     published_total = len(pub_rows)
     fresh = 0
-    today = datetime.utcnow().date()
+    today = utc_now().date()
     for (next_review_date,) in pub_rows:
         due = _to_iso_day(next_review_date)
         if due is None or today <= due:
@@ -124,7 +125,7 @@ def get_monthly_review_snapshot():
     ).fetchall()
 
     deltas = []
-    cutoff = datetime.utcnow() - timedelta(days=90)
+    cutoff = utc_now() - timedelta(days=90)
     for _pid, created_at, approved_at, start_ts, published_ts in throughput_rows:
         end_raw = published_ts or approved_at
         if not end_raw:

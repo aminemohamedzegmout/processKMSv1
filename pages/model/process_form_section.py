@@ -1,3 +1,4 @@
+from data.clock import utc_now
 import json
 import importlib
 import calendar
@@ -11,15 +12,15 @@ from tkinter import ttk, messagebox
 import services.database_compat as db_api
 
 from database import ROLES, cleanup_abandoned_untitled_drafts, normalize_role, normalize_status, insert_access_log_entry
-from data.repositories.activity_repo import log_audit
-from data.repositories.governance_repo import build_governance_compliance_snapshot, clear_pending_feedback
+from database import pending_process_revision
+from data.process_impact import list_impact_reviews, process_is_referenced
+from ui_components.process_impact_dialog import open_impact_reviews
 from data.repositories.task_repo import create_access_group, get_access_groups, get_all_employees
 from services.asset_service import get_knowledge_asset
 from services.process_service import (
     clone_process_with_tasks,
     compute_next_review_date,
     delete_process_cascade,
-    get_connection,
     get_all_processes,
     get_process,
     get_process_by_id,
@@ -44,6 +45,7 @@ from governance import (
     can_edit_process,
     can_edit_tasks,
     can_request_changes_entity,
+    can_retire_entity,
     can_save_process,
     can_submit_for_review,
     explain_approve_publish,
@@ -82,12 +84,13 @@ LIFECYCLE_STAGES = (
     ('Draft', 'process.v2.lifecycle.draft', '#3b82f6'),
     ('Under Review', 'process.v2.lifecycle.under_review', '#f59e0b'),
     ('Published', 'process.v2.lifecycle.published', '#10b981'),
+    ('Superseded', 'process.v2.lifecycle.superseded', '#6366f1'),
     ('Retired', 'process.v2.lifecycle.retired', '#6b7280'),
 )
 
 
 # Status filter values for the Process Designer combobox (PART 5).
-STATUS_FILTER_VALUES = ('all', 'draft', 'under_review', 'published', 'retired')
+STATUS_FILTER_VALUES = ('all', 'draft', 'under_review', 'published', 'superseded', 'retired')
 
 
 # Field help popup keys (PART 1).
@@ -198,8 +201,6 @@ class ProcessFormSectionMixin:
         if not getattr(self, '_lifecycle_stage_labels', None):
             return
         normalized = normalize_status(status or 'Draft')
-        if normalized == 'Superseded':
-            normalized = 'Retired'
         for stage_id, lbl in self._lifecycle_stage_labels:
             if not self._widget_is_alive(lbl):
                 continue
@@ -257,7 +258,7 @@ class ProcessFormSectionMixin:
         if not can_view:
             return self.tr(
                 'process.v2.explain.editable.cannot_view',
-                default='Cannot edit because the process is Restricted. Request access to view its content.',
+                default='You do not have permission to edit this process. Request access to view its content.',
             )
         if can_edit:
             return self.tr('process.v2.explain.editable.ok', default='You can edit this process.')
@@ -330,7 +331,7 @@ class ProcessFormSectionMixin:
         if next_review:
             try:
                 target = datetime.strptime(next_review[:10], '%Y-%m-%d').date()
-                today = datetime.utcnow().date()
+                today = utc_now().date()
                 delta = (target - today).days
                 if delta > 0:
                     countdown = self.tr('process.v2.timeline.info_card.review_in_days', default='in {days} days', days=delta)
@@ -357,13 +358,13 @@ class ProcessFormSectionMixin:
         if group_name:
             body = self.tr(
                 'process.v2.restricted.body',
-                default='This is a Restricted process. You need to be a member of the {group} access group to view its content.',
+                default='You need to be a member of the {group} access group to view its content.',
                 group=group_name,
             )
         else:
             body = self.tr(
                 'process.v2.restricted.body_no_group',
-                default='This is a Restricted process. Request access from your administrator to view its content.',
+                default='Request access from your administrator to view its content.',
             )
         try:
             self.restricted_overlay_body_var.set(body)
@@ -562,6 +563,10 @@ class ProcessFormSectionMixin:
 
     def save(self):
         process = self._current_process_payload()
+        if not self.is_draft_session:
+            process = get_process_by_id(process.get('id'))
+            if not process:
+                return self._process_change_warning('refresh')
         actor_id, role = get_current_user(self)
         can_view, view_reason = can_view_process(process, actor_id, role)
         if not self.require_permission(can_view, f'Restricted. Request access from Admin. {view_reason}'):
@@ -584,7 +589,7 @@ class ProcessFormSectionMixin:
                 name,
                 desc,
                 actor_id=self.current_user_actor_id,
-                status=self.process_status.get() or 'Draft',
+                status='Draft',
                 version=self.process_version.get() or 'v1.0',
                 classification=self.process_classification.get() or 'Internal',
                 owner_actor_id=owner_id,
@@ -611,7 +616,6 @@ class ProcessFormSectionMixin:
                     classification=task.get('classification') or 'Internal',
                     access_group_id=groups.get(task.get('access_group', '')),
                 )
-            log_audit(self.current_user_actor_id, 'CREATE', 'process', pid, None, get_process_by_id(pid), context='Process Form', notes=f'draft_saved_tasks={len(self.draft_tasks)}')
             self.is_draft_session = False
             self.draft_process_fields = {}
             self.draft_tasks = []
@@ -624,16 +628,11 @@ class ProcessFormSectionMixin:
             return
 
         meta = dict(
-            status=self.process_status.get() or 'Draft',
-            version=self.process_version.get() or 'v1.0',
             effective_date=self.effective_date_var.get().strip() or None,
             review_frequency_months=freq,
             next_review_date=self.next_review_var.get().strip() or None,
             owner_actor_id=owner_id,
             validator_actor_id=validator_id,
-            supersedes_process_id=None,
-            retired_at=None,
-            approved_at=None,
             classification=self.process_classification.get() or 'Internal',
             institution=self.process_institution_var.get().strip() or None,
             department=self.process_department_var.get().strip() or None,
@@ -642,11 +641,12 @@ class ProcessFormSectionMixin:
         pid = self._ensure_process_for_action()
         if pid is None:
             return
-        current = get_process_by_id(pid) or {}
-        meta['supersedes_process_id'] = current.get('supersedes_process_id')
-        meta['retired_at'] = current.get('retired_at')
-        meta['approved_at'] = current.get('approved_at')
-        update_process(pid, name, desc, actor_id=self.current_user_actor_id, **meta)
+        if pid != process.get('id'):
+            return self._process_change_warning('refresh')
+        try:
+            update_process(pid, name, desc, actor_id=self.current_user_actor_id, **meta)
+        except (PermissionError, ValueError):
+            return self._process_change_warning('refresh')
         can_edit_task_rows, _task_reason = can_edit_tasks(process, actor_id, role)
         if can_view and can_edit_task_rows:
             groups = {group_name: gid for gid, group_name in get_access_groups()}
@@ -850,7 +850,7 @@ class ProcessFormSectionMixin:
         self.process_search = tk.StringVar()
         e_s = ttk.Entry(search_wrap, textvariable=self.process_search)
         e_s.grid(row=0, column=1, sticky='ew')
-        self.process_search.trace('w', lambda *a: self.debounce('process_search', 300, self.update_process_list))
+        self.process_search.trace_add('write', lambda *a: self.debounce('process_search', 300, self.update_process_list))
 
         # PART 5c: Replace two checkboxes with a single status filter combobox.
         filters = ttk.Frame(left_panel)
@@ -869,6 +869,7 @@ class ProcessFormSectionMixin:
             self.tr('process.v2.filter.option.draft', default='Draft only'),
             self.tr('process.v2.filter.option.under_review', default='Under Review only'),
             self.tr('process.v2.filter.option.published', default='Published only'),
+            self.tr('process.v2.filter.option.superseded', default='Superseded only'),
             self.tr('process.v2.filter.option.retired', default='Retired only'),
         ]
         self._status_filter_label_to_value = dict(zip(status_filter_labels, STATUS_FILTER_VALUES))
@@ -917,6 +918,10 @@ class ProcessFormSectionMixin:
             justify='left',
         )
         self.process_list_empty_lbl.grid(row=5, column=0, sticky='ew', padx=PADX, pady=(2, PADY))
+
+        self.btn_impact = ttk.Button(left_panel, command=lambda: open_impact_reviews(self))
+        self.btn_impact.grid(row=6, column=0, sticky='ew', padx=PADX, pady=(0, PADY))
+        self._refresh_impact_button()
 
         right_panel = ttk.Frame(split, style='TFrame')
         right_panel.grid_rowconfigure(0, weight=1)
@@ -1112,7 +1117,7 @@ class ProcessFormSectionMixin:
         self.task_search = tk.StringVar()
         e_ts = ttk.Entry(tasks_box, textvariable=self.task_search)
         e_ts.grid(row=1, column=1, sticky='ew', padx=(0, 10), pady=(2, 6))
-        self.task_search.trace('w', lambda *a: self.debounce('task_search', 250, self.update_task_list))
+        self.task_search.trace_add('write', lambda *a: self.debounce('task_search', 250, self.update_task_list))
 
         task_btns = ttk.Frame(tasks_box)
         task_btns.grid(row=2, column=0, columnspan=2, sticky='w', padx=10, pady=(0, 6))
@@ -1348,7 +1353,7 @@ class ProcessFormSectionMixin:
 
         self._action_tooltips = {
             self.btn_save: Tooltip(self.btn_save, self.tr('model.process.tooltip.save', default='Save draft changes')),
-            self.btn_delete: Tooltip(self.btn_delete, self.tr('model.process.tooltip.delete', default='Delete draft process (Admin only)')),
+            self.btn_delete: Tooltip(self.btn_delete, self.tr('model.process.tooltip.delete', default='Delete an unreferenced draft (owning editor or administrator)')),
             self.btn_discard_draft: Tooltip(self.btn_discard_draft, self.tr('model.process.tooltip.discard', default='Discard empty untitled draft')),
             self.btn_add_task: Tooltip(self.btn_add_task, self.tr('model.process.tooltip.add_task', default='Add task')),
             self.btn_edit_task: Tooltip(self.btn_edit_task, self.tr('model.process.tooltip.edit_task', default='Edit selected task')),
@@ -1704,6 +1709,16 @@ class ProcessFormSectionMixin:
         can_delete_now, delete_reason = explain_delete_process(process, role, actor_id=actor_id)
         has_selected_process = self.selected_process_id is not None
         can_delete_now = has_selected_process and can_delete_now
+        if can_delete_now and process_is_referenced(process_id):
+            can_delete_now = False
+            delete_reason = self.tr('model.process.dialog.referenced')
+        can_retire, retire_reason = can_retire_entity('Process', process, actor_id, role)
+        if not can_retire:
+            retire_reason = self.tr('model.process.dialog.retire_denied')
+        if process_id and (can_retire or can_new_version) and pending_process_revision(process_id):
+            can_retire = can_new_version = False
+            retire_reason = new_version_reason = self.tr('model.process.dialog.pending')
+        can_new_version = can_new_version and can_view and has_selected_process
         if not has_selected_process:
             delete_reason = f"Disabled: process must be saved before delete. {delete_reason}"
 
@@ -1725,7 +1740,7 @@ class ProcessFormSectionMixin:
         except Exception:
             pass
 
-        safe_configure(self.cb_status, state='readonly')
+        safe_configure(self.cb_status, state='disabled')
         for w in (self.e_name, self.cb_owner, self.cb_validator, self.e_effective, self.e_review_freq, self.cb_process_institution, self.cb_process_department, self.cb_process_classification, self.cb_process_access_group):
             safe_configure(w, state='normal' if (can_view and can_edit) else 'disabled')
 
@@ -1754,7 +1769,7 @@ class ProcessFormSectionMixin:
         if has_selected_process:
             can_mark_reviewed, reviewed_reason, _reviewed_code = self._mark_reviewed_permission('Process', process)
         self._set_button_state(self.btn_mark_reviewed, can_mark_reviewed, reviewed_reason)
-        self._set_button_state(self.btn_retire, False, 'Disabled: status is {status}. Required: Published. Roles allowed: Admin, Reviewer. Retire is disabled during stabilization pass.'.format(status=process.get('status') or 'Unknown'))
+        self._set_button_state(self.btn_retire, has_selected_process and can_view and can_retire, retire_reason)
         self._set_button_state(getattr(self, 'btn_request_access', None), not can_view, view_reason)
         safe_set_var(self.action_help_var, self.tr('model.process.action_help_hint', default="Action help: hover any button to see why it's enabled/disabled."))
         self._update_status_badge(process, role)
@@ -1913,9 +1928,9 @@ class ProcessFormSectionMixin:
                             default='Select Effective Date')
         base = (date_var.get() or '').strip()
         try:
-            current = datetime.strptime(base, '%Y-%m-%d') if base else datetime.utcnow()
+            current = datetime.strptime(base, '%Y-%m-%d') if base else utc_now()
         except ValueError:
-            current = datetime.utcnow()
+            current = utc_now()
 
         dlg = tk.Toplevel(self)
         dlg.title(title)
@@ -2069,8 +2084,10 @@ class ProcessFormSectionMixin:
         actor_id, role = get_current_user(self)
         if not self.require_permission(can_submit_for_review(process, actor_id, role), 'Requires Editor or Admin.'):
             return
-        clear_pending_feedback('process', pid)
-        update_process_status(pid, 'Under Review', actor_id=self.current_user_actor_id)
+        try:
+            update_process_status(pid, 'Under Review', actor_id=self.current_user_actor_id)
+        except (PermissionError, ValueError):
+            return self._process_change_warning('refresh')
         self._invalidate_after_process_change(pid)
         self._reload_current_process()
 
@@ -2090,7 +2107,14 @@ class ProcessFormSectionMixin:
             'Requires Reviewer or Admin, and Owner/Validator/Effective date must be set.'
         ):
             return
-        update_process_status(pid, 'Published', actor_id=self.current_user_actor_id)
+        try:
+            update_process_status(pid, 'Published', actor_id=actor_id)
+        except (ValueError, PermissionError):
+            return self._process_change_warning('refresh')
+        previous = process.get('supersedes_process_id')
+        if previous:
+            self._invalidate_after_process_change(previous)
+        self._refresh_impact_button()
         self._invalidate_after_process_change(pid)
         self._reload_current_process()
 
@@ -2130,24 +2154,71 @@ class ProcessFormSectionMixin:
         actor_id, role = get_current_user(self)
         if not self.require_permission(can_create_new_version(process, actor_id, role), 'Only Published processes can create a new version for Admin/Editor roles.'):
             return
-        new_id = clone_process_with_tasks(pid, bump_type=bump_type, actor_id=self.current_user_actor_id)
+        if pending_process_revision(pid):
+            return self._process_change_warning('pending')
+        try:
+            new_id = clone_process_with_tasks(pid, bump_type=bump_type, actor_id=actor_id)
+        except (PermissionError, ValueError):
+            return self._process_change_warning('refresh')
         self._invalidate_after_process_change(pid)
         if not new_id:
             return
+        if hasattr(self, 'status_filter_var'):
+            self.status_filter_var.set('all')
+            self.status_filter_label_var.set(self._status_filter_value_to_label['all'])
+            self.show_draft_var.set(True)
+            self.show_review_var.set(True)
+            self.process_search.set('')
         self.refresh_all()
-        self.lst.selection_set(str(new_id))
-        self.lst.see(str(new_id))
-        self.load_process(None)
+        if not self.lst.exists(str(new_id)):
+            self._refresh_list_now(caller='create_new_version')
+        if self.lst.exists(str(new_id)):
+            self.lst.selection_set(str(new_id))
+            self.lst.see(str(new_id))
+            self.load_process(None)
         self.refresh_permissions_ui({'id': new_id})
+
+    def _refresh_impact_button(self):
+        button = getattr(self, 'btn_impact', None)
+        if not widget_exists(button):
+            return
+        actor_id, role = get_current_user(self)
+        if role in ('Admin', 'Reviewer'):
+            count = len(list_impact_reviews(actor_id))
+            button.configure(text=self.tr('impact.button', count=count))
+            button.grid()
+        else:
+            button.grid_remove()
+
+    def _process_change_warning(self, key):
+        messagebox.showwarning(
+            self.tr('model.process.dialog.process_title', default='Process'),
+            self.tr('model.process.dialog.' + key),
+        )
 
     def retire_process(self):
         pid = self._ensure_process_for_action()
         if pid is None:
             return
-        return messagebox.showinfo(
-            self.tr('model.process.dialog.workflow_title', default='Workflow'),
-            self.tr('model.process.dialog.retire_disabled', default='Retire is disabled during stabilization pass.'),
-        )
+        process = get_process_by_id(pid)
+        actor_id, role = get_current_user(self)
+        if not process or not can_retire_entity('Process', process, actor_id, role)[0]:
+            return self._process_change_warning('retire_denied')
+        if pending_process_revision(pid):
+            return self._process_change_warning('pending')
+        if not messagebox.askyesno(
+            self.tr('common.dialog.confirm_title', default='Confirm'),
+            self.tr('model.process.dialog.confirm_retire'),
+        ):
+            return
+        try:
+            update_process_status(pid, 'Retired', actor_id=actor_id)
+        except (PermissionError, ValueError):
+            return self._process_change_warning('refresh')
+        self._invalidate_after_process_change(pid)
+        self._reload_current_process()
+        self._refresh_impact_button()
+        self.refresh_list(caller='retire_process')
 
     def _on_status_filter_changed(self):
         """PART 5c: handler for the new Show: status filter combobox."""
@@ -2172,8 +2243,10 @@ class ProcessFormSectionMixin:
             return normalized == 'Under Review'
         if value == 'published':
             return normalized == 'Published'
+        if value == 'superseded':
+            return normalized == 'Superseded'
         if value == 'retired':
-            return normalized in ('Retired', 'Superseded')
+            return normalized == 'Retired'
         return True
 
     def update_process_list(self):
@@ -2413,34 +2486,25 @@ class ProcessFormSectionMixin:
         if (process.get('status') or 'Draft') != 'Draft':
             messagebox.showwarning(
                 self.tr('common.dialog.warning_title', default='Warning'),
-                self.tr('model.process.dialog.delete_only_draft', default='Delete allowed only for Draft. Use Retire for Published/Review.'),
+                self.tr('model.process.dialog.delete_only_draft', default='Only drafts can be deleted.'),
             )
             return
-        if not self.require_permission(can_delete_process(process, actor_id, role), 'Only Admin can delete Draft processes.'):
-            return
+        if not can_delete_process(process, actor_id, role):
+            return self._process_change_warning('delete_denied')
+        if process_is_referenced(pid):
+            return self._process_change_warning('referenced')
         if not messagebox.askyesno(
             self.tr('common.dialog.confirm_title', default='Confirm'),
             self.tr('model.process.dialog.confirm_delete_process', default='Delete process?'),
         ):
             return
-        conn = None
         try:
-            conn = get_connection()
-            cur = conn.cursor()
-            before_tasks = get_tasks_by_process(pid)
-            before_proc = dict(process)
-            cur.execute('BEGIN')
-            if before_tasks:
-                cur.execute('DELETE FROM tasks WHERE process_id=?', (pid,))
-            cur.execute('DELETE FROM processes WHERE id=?', (pid,))
-            conn.commit()
-            log_audit(self.current_user_actor_id, 'DELETE', 'process', pid, before_proc, None, context='Process Form', notes=f'tasks_deleted={len(before_tasks)}')
+            delete_process_cascade(pid, actor_id=actor_id)
+        except sqlite3.IntegrityError:
+            return self._process_change_warning('referenced')
+        except PermissionError:
+            return self._process_change_warning('delete_denied')
         except sqlite3.Error as exc:
-            if conn is not None:
-                try:
-                    conn.rollback()
-                except sqlite3.Error:
-                    pass
             messagebox.showerror(
                 self.tr('model.process.dialog.delete_failed_title', default='Delete failed'),
                 self.tr('model.process.dialog.delete_failed_msg', default='Unable to delete Draft process #{id}: {error}', id=pid, error=exc),
@@ -2469,7 +2533,12 @@ class ProcessFormSectionMixin:
         ):
             return
         fallback_pid = self.previous_process_id
-        delete_process_cascade(pid, actor_id=self.current_user_actor_id, context='Discard Draft')
+        try:
+            delete_process_cascade(pid, actor_id=self.current_user_actor_id, context='Discard Draft')
+        except sqlite3.IntegrityError:
+            return self._process_change_warning('referenced')
+        except PermissionError:
+            return self._process_change_warning('delete_denied')
         self._invalidate_after_process_change(pid)
         self.refresh_list(caller='discard_draft')
         if fallback_pid and self.lst.exists(str(fallback_pid)):
@@ -2518,6 +2587,7 @@ class ProcessFormSectionMixin:
             LOGGER.debug('[perf] load_processes_list skipped caller=%s reason=already_loading_now', caller)
             return
         self._loading_process_list = True
+        self._refresh_impact_button()
         LOGGER.debug('[perf] load_processes_list start caller=%s', caller)
         try:
             with timed('load_processes_list', caller=caller):
@@ -2890,7 +2960,10 @@ class ProcessFormSectionMixin:
         current = get_process_by_id(pid) or {}
         if (current.get('name') or '').strip() == current_name:
             return
-        update_process_name(pid, current_name, actor_id=self.current_user_actor_id, context='Process Form Autosave')
+        try:
+            update_process_name(pid, current_name, actor_id=self.current_user_actor_id, context='Process Form Autosave')
+        except PermissionError:
+            return self._process_change_warning('refresh')
         self._invalidate_after_process_change(pid)
 
     def _on_name_focus_out(self, _event=None):
@@ -2959,6 +3032,10 @@ class ProcessFormSectionMixin:
         status = normalize_status((process or {}).get('status'))
         if status != 'Draft':
             return False, 'Disabled: Discard Draft is available only for Draft status.'
+        if not can_delete_process(process, actor_id, role):
+            return False, self.tr('model.process.dialog.delete_denied')
+        if process_is_referenced(pid):
+            return False, self.tr('model.process.dialog.referenced')
         task_count = len(get_tasks_by_process(pid))
         if task_count != 0:
             return False, 'Disabled: draft has tasks. Remove tasks first.'

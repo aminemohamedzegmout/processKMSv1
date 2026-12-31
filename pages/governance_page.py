@@ -14,10 +14,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from datetime import datetime, date, timedelta
 
-from database import ROLES
-from data.repositories.activity_repo import log_audit
+from database import ROLES, AssetVersionConflict
 from data.repositories.governance_repo import (
-    add_review_comment,
     get_governance_asset_rows,
     get_governance_process_rows,
     get_review_comments,
@@ -115,6 +113,21 @@ class GovernancePageMixin:
 
     def _gov_t(self, key, default=None, **kwargs):
         return self.tr(f'governance.{key}', default=default, **kwargs)
+
+    _GOV_TYPES = ('All', 'Process', 'ADR', 'KA', 'SOP', 'FAQ', 'CHECKLIST', 'AAR')
+    _GOV_RANGES = ('All', 'This week', 'Next 30 days', 'This month', 'Custom')
+
+    def _gov_label(self, code):
+        if code in ('Under Review', 'Published'):
+            return self.tr_status(code)
+        return self._gov_t('option.' + code.lower().replace(' ', '_'), default=code)
+
+    def _gov_options(self, choices):
+        return [self._gov_label(code) for code in choices]
+
+    def _gov_code(self, label):
+        choices = (*self._GOV_TYPES, *self._GOV_RANGES, *CLASSIFICATIONS)
+        return next((code for code in choices if self._gov_label(code) == label), label)
 
     def _gov_asset_field_label(self, key):
         fallback = key.replace('_', ' ').title()
@@ -477,16 +490,16 @@ class GovernancePageMixin:
             filters.grid_columnconfigure(8, weight=1)
 
             ttk.Label(filters, text=self._gov_t('filter.type', default='Type')).grid(row=0, column=0, sticky='w', padx=(0, 6))
-            self.gov_type_var = tk.StringVar(value='All')
-            ttk.Combobox(filters, textvariable=self.gov_type_var, state='readonly', values=['All', 'Process', 'ADR', 'KA'], width=10).grid(row=0, column=1, padx=(0, 8))
+            self.gov_type_var = tk.StringVar(value=self._gov_label('All'))
+            ttk.Combobox(filters, textvariable=self.gov_type_var, state='readonly', values=self._gov_options(self._GOV_TYPES), width=12).grid(row=0, column=1, padx=(0, 8))
 
             ttk.Label(filters, text=self._gov_t('filter.status', default='Status')).grid(row=0, column=2, sticky='w', padx=(0, 6))
-            self.gov_status_var = tk.StringVar(value='Under Review')
-            ttk.Combobox(filters, textvariable=self.gov_status_var, state='readonly', values=['Under Review'], width=16).grid(row=0, column=3, padx=(0, 8))
+            self.gov_status_var = tk.StringVar(value=self._gov_label('Under Review'))
+            ttk.Combobox(filters, textvariable=self.gov_status_var, state='readonly', values=self._gov_options(['Under Review']), width=16).grid(row=0, column=3, padx=(0, 8))
 
             ttk.Label(filters, text=self._gov_t('filter.classification', default='Classification')).grid(row=0, column=4, sticky='w', padx=(0, 6))
-            self.gov_class_var = tk.StringVar(value='All')
-            ttk.Combobox(filters, textvariable=self.gov_class_var, state='readonly', values=['All'] + list(CLASSIFICATIONS), width=16).grid(row=0, column=5, padx=(0, 8))
+            self.gov_class_var = tk.StringVar(value=self._gov_label('All'))
+            ttk.Combobox(filters, textvariable=self.gov_class_var, state='readonly', values=self._gov_options(['All', *CLASSIFICATIONS]), width=16).grid(row=0, column=5, padx=(0, 8))
 
             self.gov_only_mine_var = tk.BooleanVar(value=False)
             ttk.Checkbutton(filters, text=self._gov_t('filter.only_mine', default='Only items assigned to me'), variable=self.gov_only_mine_var).grid(row=0, column=6, padx=(4, 12))
@@ -626,15 +639,15 @@ class GovernancePageMixin:
                 filters.grid_columnconfigure(idx, weight=0)
             filters.grid_columnconfigure(13, weight=1)
 
-            self.review_cal_range_var = tk.StringVar(value='All')
+            self.review_cal_range_var = tk.StringVar(value=self._gov_label('All'))
             self.review_cal_from_var = tk.StringVar(value='')
             self.review_cal_to_var = tk.StringVar(value='')
-            self.review_cal_type_var = tk.StringVar(value='All')
-            self.review_cal_status_var = tk.StringVar(value='Published')
+            self.review_cal_type_var = tk.StringVar(value=self._gov_label('All'))
+            self.review_cal_status_var = tk.StringVar(value=self._gov_label('Published'))
             self.review_cal_only_mine_var = tk.BooleanVar(value=False)
 
             ttk.Label(filters, text=self._gov_t('review.filter.range', default='Range')).grid(row=0, column=0, sticky='w', padx=(0, 6))
-            ttk.Combobox(filters, textvariable=self.review_cal_range_var, state='readonly', values=['All', 'This week', 'Next 30 days', 'This month', 'Custom'], width=14).grid(row=0, column=1, padx=(0, 8))
+            ttk.Combobox(filters, textvariable=self.review_cal_range_var, state='readonly', values=self._gov_options(self._GOV_RANGES), width=18).grid(row=0, column=1, padx=(0, 8))
 
             self.review_cal_from_lbl = ttk.Label(filters, text=self._gov_t('review.filter.from', default='From'))
             self.review_cal_from_lbl.grid(row=0, column=2, sticky='w', padx=(0, 4))
@@ -651,10 +664,10 @@ class GovernancePageMixin:
             self.review_cal_to_pick.grid(row=0, column=7, padx=(0, 10))
 
             ttk.Label(filters, text=self._gov_t('filter.type', default='Type')).grid(row=0, column=8, sticky='w', padx=(0, 4))
-            ttk.Combobox(filters, textvariable=self.review_cal_type_var, state='readonly', values=['All', 'Process', 'ADR', 'KA'], width=10).grid(row=0, column=9, padx=(0, 8))
+            ttk.Combobox(filters, textvariable=self.review_cal_type_var, state='readonly', values=self._gov_options(self._GOV_TYPES), width=12).grid(row=0, column=9, padx=(0, 8))
 
             ttk.Label(filters, text=self._gov_t('filter.status', default='Status')).grid(row=0, column=10, sticky='w', padx=(0, 4))
-            ttk.Combobox(filters, textvariable=self.review_cal_status_var, state='readonly', values=['Published'], width=14).grid(row=0, column=11, padx=(0, 8))
+            ttk.Combobox(filters, textvariable=self.review_cal_status_var, state='readonly', values=self._gov_options(['Published']), width=14).grid(row=0, column=11, padx=(0, 8))
 
             self.review_cal_only_mine_chk = ttk.Checkbutton(filters, text=self._gov_t('review.filter.only_mine', default='Only assigned to me'), variable=self.review_cal_only_mine_var)
             self.review_cal_only_mine_chk.grid(row=0, column=12, padx=(4, 8))
@@ -758,8 +771,8 @@ class GovernancePageMixin:
 
             for var in (self.review_cal_range_var, self.review_cal_type_var, self.review_cal_status_var, self.review_cal_only_mine_var):
                 var.trace_add('write', lambda *_: self.refresh_review_calendar())
-            self.review_cal_from_var.trace_add('write', lambda *_: self.refresh_review_calendar() if self.review_cal_range_var.get() == 'Custom' else None)
-            self.review_cal_to_var.trace_add('write', lambda *_: self.refresh_review_calendar() if self.review_cal_range_var.get() == 'Custom' else None)
+            self.review_cal_from_var.trace_add('write', lambda *_: self.refresh_review_calendar() if self._gov_code(self.review_cal_range_var.get()) == 'Custom' else None)
+            self.review_cal_to_var.trace_add('write', lambda *_: self.refresh_review_calendar() if self._gov_code(self.review_cal_range_var.get()) == 'Custom' else None)
 
             self._review_rows_by_iid = {}
             self._review_calendar_set_custom_date_state()
@@ -831,19 +844,15 @@ class GovernancePageMixin:
             return
         actor_id, role = get_current_user(self)
         rows = []
-        mode = self.gov_status_var.get()
         row_limit = 500
-        if mode != 'Under Review':
-            mode = 'Under Review'
-            self.gov_status_var.set('Under Review')
         LOGGER.debug('[coherence] validation terminology normalized on Governance tab status=Under Review')
         proc_rows = get_governance_process_rows(status='Under Review', limit=row_limit)
         asset_rows = get_governance_asset_rows(status='Under Review', limit=row_limit)
 
         _emp_rows, by_actor_id, _by_actor_name = self._employees_index()
         groups = {gid: name for gid, name in get_access_groups()}
-        type_filter = self.gov_type_var.get()
-        class_filter = self.gov_class_var.get()
+        type_filter = self._gov_code(self.gov_type_var.get())
+        class_filter = self._gov_code(self.gov_class_var.get())
         only_mine = self.gov_only_mine_var.get()
 
         for proc in proc_rows:
@@ -854,7 +863,7 @@ class GovernancePageMixin:
             if only_mine and proc.get('validator_actor_id') != actor_id:
                 continue
             allowed, _reason = can_view_process(proc, actor_id, role)
-            title = (proc.get('name') or '').strip() if allowed else f"[Restricted] Process #{proc['id']}"
+            title = (proc.get('name') or '').strip() if allowed else self.tr('access.mask.process', id=proc['id'])
             rows.append({
                 'type': 'Process',
                 'id': proc['id'],
@@ -871,19 +880,15 @@ class GovernancePageMixin:
 
         for asset in asset_rows:
             asset_type = (asset.get('asset_type') or 'ADR').upper()
-            if type_filter == 'Process':
-                continue
-            if type_filter == 'ADR' and asset_type != 'ADR':
-                continue
-            if type_filter == 'KA' and asset_type == 'ADR':
+            if type_filter not in ('All', asset_type):
                 continue
             if class_filter != 'All' and asset.get('classification') != class_filter:
                 continue
             if only_mine and asset.get('validator_actor_id') != actor_id:
                 continue
             allowed, _reason = can_view_asset(asset, actor_id, role)
-            label_type = 'ADR' if asset_type == 'ADR' else 'KA'
-            title = (asset.get('title') or '').strip() if allowed else f"[Restricted] {label_type} #{asset['id']}"
+            label_type = asset_type
+            title = (asset.get('title') or '').strip() if allowed else self.tr('access.mask.asset', id=asset['id'])
             rows.append({
                 'type': label_type,
                 'id': asset['id'],
@@ -906,7 +911,7 @@ class GovernancePageMixin:
             self._governance_rows_by_iid[iid] = row
             tag = 'even' if idx % 2 == 0 else 'odd'
             self.gov_tv.insert('', 'end', iid=iid, values=(
-                row['type'], row['id'], row['title'], row['status'], row['classification'], row['access_group'],
+                row['type'], row['id'], row['title'], self.tr_status(row['status']), self._gov_label(row['classification']), row['access_group'],
                 row['owner'], row['validator'], row['effective_date'], row['next_review_date'], row['age_days']
             ), tags=(tag,))
         self._apply_table_stripes(self.gov_tv)
@@ -964,7 +969,7 @@ class GovernancePageMixin:
 
 
     def _review_calendar_set_custom_date_state(self):
-        is_custom = getattr(self, 'review_cal_range_var', tk.StringVar(value='Next 30 days')).get() == 'Custom'
+        is_custom = self._gov_code(self.review_cal_range_var.get()) == 'Custom'
         state = 'normal' if is_custom else 'disabled'
         for widget in (
             getattr(self, 'review_cal_from_lbl', None), getattr(self, 'review_cal_to_lbl', None),
@@ -990,7 +995,7 @@ class GovernancePageMixin:
 
     def _review_calendar_bounds(self):
         today = date.today()
-        preset = self.review_cal_range_var.get()
+        preset = self._gov_code(self.review_cal_range_var.get())
         if preset == 'All':
             start = date(1970, 1, 1)
             end = date(9999, 12, 31)
@@ -1078,7 +1083,7 @@ class GovernancePageMixin:
 
         _emp_rows, by_actor_id, _by_actor_name = self._employees_index()
         groups = {gid: name for gid, name in get_access_groups()}
-        type_filter = self.review_cal_type_var.get()
+        type_filter = self._gov_code(self.review_cal_type_var.get())
         today = date.today()
         overdue = []
         upcoming = []
@@ -1088,13 +1093,7 @@ class GovernancePageMixin:
 
         for item in rows:
             label_type = item.get('entity_kind')
-            if type_filter == 'Process' and label_type != 'Process':
-                continue
-            if type_filter == 'ADR' and label_type != 'ADR':
-                continue
-            if type_filter == 'KA' and label_type != 'KA':
-                continue
-            if type_filter not in ('All', 'Process', 'ADR', 'KA'):
+            if type_filter not in ('All', label_type):
                 continue
             due = self._parse_review_calendar_date(item.get('next_review_date'))
             if due is None:
@@ -1127,14 +1126,14 @@ class GovernancePageMixin:
             iid = f"{row['type']}:{row['id']}"
             self._review_rows_by_iid[('overdue', iid)] = row
             self.review_overdue_tv.insert('', 'end', iid=iid, values=(
-                row['due_date'], row['type'], row['id'], row['title'], row['status'], row['owner'], row['validator'], row['classification'], row['access_group']
+                row['due_date'], row['type'], row['id'], row['title'], self.tr_status(row['status']), row['owner'], row['validator'], self._gov_label(row['classification']), row['access_group']
             ), tags=('even' if idx % 2 == 0 else 'odd',))
 
         for idx, row in enumerate(upcoming):
             iid = f"{row['type']}:{row['id']}"
             self._review_rows_by_iid[('upcoming', iid)] = row
             self.review_upcoming_tv.insert('', 'end', iid=iid, values=(
-                row['due_date'], row['type'], row['id'], row['title'], row['status'], row['owner'], row['validator'], row['classification'], row['access_group']
+                row['due_date'], row['type'], row['id'], row['title'], self.tr_status(row['status']), row['owner'], row['validator'], self._gov_label(row['classification']), row['access_group']
             ), tags=('even' if idx % 2 == 0 else 'odd',))
 
         self._apply_table_stripes(self.review_overdue_tv)
@@ -1304,23 +1303,35 @@ class GovernancePageMixin:
         if row['type'] == 'Process':
             process = get_process_by_id(row['id'])
             if not process:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text('Approve Publish'))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text(self._gov_t('action.approve_publish', default='Approve Publish'), self.tr))
                 return
             allowed, reason = explain_approve_publish(process, self._current_user_role(), actor_id=self.current_user_actor_id)
             if not allowed:
                 messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Approve Publish', reason))
                 return
-            update_process_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='Governance Queue')
+            try:
+                update_process_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='Governance Queue')
+            except (PermissionError, ValueError):
+                return messagebox.showwarning(
+                    self._gov_t('dialog.action_unavailable', default='Action unavailable'),
+                    self.tr('model.process.dialog.refresh'),
+                )
         else:
             asset = get_knowledge_asset(row['id'])
             if not asset:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text('Approve Publish'))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text(self._gov_t('action.approve_publish', default='Approve Publish'), self.tr))
                 return
             allowed, reason = can_publish_asset(asset, self.current_user_actor_id, self._current_user_role())
             if not allowed:
                 messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Approve Publish', reason))
                 return
-            update_knowledge_asset_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='Governance Queue')
+            try:
+                update_knowledge_asset_status(row['id'], 'Published', actor_id=self.current_user_actor_id, context='Governance Queue')
+            except AssetVersionConflict:
+                return messagebox.showwarning(
+                    self._gov_t('dialog.action_unavailable', default='Action unavailable'),
+                    self.tr('model.ka.dialog.version_conflict', default='This version cannot be published because its predecessor is no longer current.'),
+                )
 
     def _governance_request_changes_row(self, row):
         note = self._prompt_request_changes_note()
@@ -1329,27 +1340,30 @@ class GovernancePageMixin:
         if row['type'] == 'Process':
             process = get_process_by_id(row['id'])
             if not process:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text('Request Changes'))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text(self._gov_t('action.request_changes', default='Request Changes'), self.tr))
                 return
             allowed, deny_reason = can_request_changes_entity('Process', process, self.current_user_actor_id, self._current_user_role())
             if not allowed:
                 messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Request Changes', deny_reason))
                 return
-            add_review_comment('process', row['id'], 'Under Review', 'Draft', self.current_user_actor_id, note)
-            update_process_status(row['id'], 'Draft', actor_id=self.current_user_actor_id, context='Governance Queue')
-            log_audit(self.current_user_actor_id, 'REQUEST_CHANGES', 'process', row['id'], process, get_process_by_id(row['id']), context='Governance Queue', notes=note)
+            try:
+                update_process_status(row['id'], 'Draft', actor_id=self.current_user_actor_id, context='Governance Queue', feedback=note)
+            except (PermissionError, ValueError):
+                return messagebox.showwarning(
+                    self._gov_t('dialog.action_unavailable', default='Action unavailable'),
+                    self.tr('model.process.dialog.refresh'),
+                )
         else:
             asset = get_knowledge_asset(row['id'])
             if not asset:
-                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text('Request Changes'))
+                messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), stale_action_text(self._gov_t('action.request_changes', default='Request Changes'), self.tr))
                 return
             allowed, deny_reason = can_request_changes_entity(row['type'], asset, self.current_user_actor_id, self._current_user_role())
             if not allowed:
                 messagebox.showwarning(self._gov_t('dialog.action_unavailable', default='Action unavailable'), action_unavailable_text('Request Changes', deny_reason))
                 return
-            add_review_comment('asset', row['id'], 'Under Review', 'Draft', self.current_user_actor_id, note)
-            update_knowledge_asset_status(row['id'], 'Draft', actor_id=self.current_user_actor_id, context='Governance Queue')
-            log_audit(self.current_user_actor_id, 'REQUEST_CHANGES', 'knowledge_asset', row['id'], asset, get_knowledge_asset(row['id']), context='Governance Queue', notes=note)
+            update_knowledge_asset_status(row['id'], 'Draft', actor_id=self.current_user_actor_id,
+                                          context='Governance Queue', feedback=note)
 
     def _prompt_request_changes_note(self):
         note = simpledialog.askstring(
@@ -1578,7 +1592,7 @@ class GovernancePageMixin:
             self._render_timeline('Process', self.selected_process_id, get_process_by_id(self.selected_process_id) or {})
         elif self.is_model_tab_active('Knowledge Assets') and self.current_asset_id:
             asset = get_knowledge_asset(self.current_asset_id) or {}
-            kind = 'ADR' if (asset.get('asset_type') or 'ADR').upper() == 'ADR' else 'KA'
+            kind = (asset.get('asset_type') or 'ADR').upper()
             self._render_timeline(kind, self.current_asset_id, asset)
 
 
@@ -1587,7 +1601,7 @@ class GovernancePageMixin:
             return 'Process', int(self.selected_process_id)
         if self.is_model_tab_active('Knowledge Assets') and self.current_asset_id:
             asset = get_knowledge_asset(self.current_asset_id) or {}
-            kind = 'ADR' if (asset.get('asset_type') or 'ADR').upper() == 'ADR' else 'KA'
+            kind = (asset.get('asset_type') or 'ADR').upper()
             return kind, int(self.current_asset_id)
         return None, None
 

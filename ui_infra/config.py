@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict
@@ -12,12 +11,9 @@ MIN_WINDOW_HEIGHT = 750
 
 
 def settings_path() -> Path:
-    appdata = os.environ.get('APPDATA')
-    if appdata:
-        base = Path(appdata) / 'ProcessKMS'
-    else:
-        base = Path.cwd() / 'ProcessKMS'
-    base.mkdir(parents=True, exist_ok=True)
+    from data.paths import profile_dir
+    base = profile_dir()
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
     return base / 'settings.json'
 
 

@@ -11,16 +11,13 @@ import threading
 import traceback
 from collections import Counter, defaultdict
 from pathlib import Path
-from datetime import datetime, date, timedelta
+from datetime import datetime, date
 
 from services.database_compat import (
     ROLES,
     get_connection,
-    get_global_interactions,
     get_knowledge_assets_catalog,
-    get_process_by_id,
     get_process_catalog,
-    normalize_status,
     search_knowledge_assets,
 )
 
@@ -41,8 +38,11 @@ from ui_shared.shared_ui import (
 )
 from policy.rbac import CLASSIFICATIONS
 from services.workflows.process_wizard import process_wizard_quality_report, process_wizard_auto_number
+from services.knowledge_health import AuditFilters, evaluate_health
+from policy.governance_policy import can_actor_view_entity, normalize_actor
 from services.sharing_service import list_feedback_promotions, list_audit_inputs
 from database import (
+    get_access_groups_for_actor,
     insert_km_knowledge_map_entry,
     list_km_knowledge_map_entries,
     update_km_knowledge_map_entry,
@@ -378,20 +378,22 @@ class KnowledgeAuditPageMixin:
         f = filters.content
         for c in range(8):
             f.grid_columnconfigure(c, weight=1 if c in (1,3,5,7) else 0)
-        self.audit_scope_var = tk.StringVar(value='Global')
-        self.audit_institution_var = tk.StringVar(value='All')
-        self.audit_department_var = tk.StringVar(value='All')
-        self.audit_type_var = tk.StringVar(value='All')
+        self.audit_filter_labels = self._audit_filter_options()
+        all_label = self._audit_t('filters.all', default='All')
+        self.audit_scope_var = tk.StringVar(value=self.audit_filter_labels['scope']['Global'])
+        self.audit_institution_var = tk.StringVar(value=all_label)
+        self.audit_department_var = tk.StringVar(value=all_label)
+        self.audit_type_var = tk.StringVar(value=all_label)
         ttk.Label(f, text=self._audit_t('filters.scope', default='Scope')).grid(row=0, column=0, sticky='w')
-        ttk.Combobox(f, textvariable=self.audit_scope_var, values=['Global', 'Institution', 'Department'], state='readonly', width=16).grid(row=0, column=1, sticky='ew', padx=(6, 12))
+        ttk.Combobox(f, textvariable=self.audit_scope_var, values=list(self.audit_filter_labels['scope'].values()), state='readonly', width=16).grid(row=0, column=1, sticky='ew', padx=(6, 12))
         ttk.Label(f, text=self._audit_t('filters.institution', default='Institution')).grid(row=0, column=2, sticky='w')
-        self.audit_institution_cb = ttk.Combobox(f, textvariable=self.audit_institution_var, values=['All'], state='readonly', width=18)
+        self.audit_institution_cb = ttk.Combobox(f, textvariable=self.audit_institution_var, values=[all_label], state='readonly', width=18)
         self.audit_institution_cb.grid(row=0, column=3, sticky='ew', padx=(6, 12))
         ttk.Label(f, text=self._audit_t('filters.department', default='Department')).grid(row=0, column=4, sticky='w')
-        self.audit_department_cb = ttk.Combobox(f, textvariable=self.audit_department_var, values=['All'], state='readonly', width=18)
+        self.audit_department_cb = ttk.Combobox(f, textvariable=self.audit_department_var, values=[all_label], state='readonly', width=18)
         self.audit_department_cb.grid(row=0, column=5, sticky='ew', padx=(6, 12))
         ttk.Label(f, text=self._audit_t('filters.type', default='Type')).grid(row=0, column=6, sticky='w')
-        ttk.Combobox(f, textvariable=self.audit_type_var, values=['All', 'Process', 'Decision Record', 'Knowledge Article'], state='readonly', width=16).grid(row=0, column=7, sticky='ew', padx=(6, 0))
+        ttk.Combobox(f, textvariable=self.audit_type_var, values=list(self.audit_filter_labels['type'].values()), state='readonly', width=16).grid(row=0, column=7, sticky='ew', padx=(6, 0))
         self.audit_refresh_btn = ttk.Button(f, text=self._audit_t('filters.refresh', default='Refresh'), command=self.refresh_knowledge_audit)
         self.audit_refresh_btn.grid(row=1, column=7, sticky='e', pady=(8, 0))
 
@@ -416,7 +418,7 @@ class KnowledgeAuditPageMixin:
         self.audit_summary_cards = []
         specs = [
             (self._audit_t('card.coverage.title', default='Coverage Gaps'), 'coverage', self._audit_t('card.coverage.subtitle', default='Missing Knowledge Article/Decision Record links')),
-            (self._audit_t('card.review.title', default='Overdue Reviews'), 'review', self._audit_t('card.review.subtitle', default='Freshness and review ownership risk')),
+            (self._audit_t('card.review.title', default='Review Gaps'), 'review', self._audit_t('card.review.subtitle', default='Freshness and review ownership risk')),
             (self._audit_t('card.dependency.title', default='Dependency Risks'), 'dependency', self._audit_t('card.dependency.subtitle', default='Actor concentration and bottlenecks')),
             (self._audit_t('card.search.title', default='Search-Supply Gaps'), 'search', self._audit_t('card.search.subtitle', default='Unserved or unresolved search demand')),
             (self._audit_t('card.governance.title', default='Governance Integrity'), 'governance', self._audit_t('card.governance.subtitle', default='Metadata/workflow consistency issues')),
@@ -424,7 +426,10 @@ class KnowledgeAuditPageMixin:
         for i, (title, key, sub) in enumerate(specs):
             card = make_card(cards, title=title, value=self.audit_summary_vars[key], style='warning')
             card.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else CARD_GAP, 0))
-            ttk.Label(card, text=sub, style='Muted.TLabel', wraplength=190).grid(row=2, column=0, sticky='w', padx=SPACING['md'], pady=(0, SPACING['md']))
+            subtitle = ttk.Label(card, text=sub, style='Muted.TLabel', wraplength=190)
+            if key == 'review':
+                self.audit_review_detail = subtitle
+            subtitle.grid(row=2, column=0, sticky='w', padx=SPACING['md'], pady=(0, SPACING['md']))
             self.audit_summary_cards.append(card)
 
         self.audit_empty_state_lbl = ttk.Label(
@@ -575,12 +580,12 @@ class KnowledgeAuditPageMixin:
             for child in card.winfo_children():
                 child.bind('<Button-1>', lambda _e, k=key: self._scroll_audit_section_from_summary(k), add='+')
 
-        self.audit_status_var = tk.StringVar(value='All')
+        self.audit_status_var = tk.StringVar(value=all_label)
         ttk.Label(f, text=self._audit_t('filters.status', default='Status')).grid(row=1, column=0, sticky='w', pady=(8, 0))
         ttk.Combobox(
             f,
             textvariable=self.audit_status_var,
-            values=['All', 'Draft', 'Under Review', 'Published', 'Retired'],
+            values=list(self.audit_filter_labels['status'].values()),
             state='readonly',
             width=16,
         ).grid(row=1, column=1, sticky='ew', padx=(6, 12), pady=(8, 0))
@@ -691,7 +696,7 @@ class KnowledgeAuditPageMixin:
             item_id = int(item_id)
         except (TypeError, ValueError):
             return
-        if item_type == 'Process':
+        if item_type == self._audit_t('audit.item_type.process', default='Process'):
             self._process_wizard_open_process_form(item_id)
             return
         self.show_model('Knowledge Assets')
@@ -720,7 +725,7 @@ class KnowledgeAuditPageMixin:
             item_id = int(item_id)
         except (TypeError, ValueError):
             return
-        if item_type == 'Process':
+        if item_type == self._audit_t('audit.item_type.process', default='Process'):
             self._process_wizard_open_process_form(item_id)
             return
         self.show_model('Knowledge Assets')
@@ -752,7 +757,7 @@ class KnowledgeAuditPageMixin:
         col_widths = col_widths or {}
         col_minwidths = col_minwidths or {}
         for col in cols:
-            tv.heading(col, text=headings.get(col, col))
+            tv.heading(col, text=self._audit_t('column.' + col, default=headings.get(col, col)))
             default_w = 240 if col in ('process', 'title', 'recommendation', 'query', 'risk', 'signal') else 130
             width = col_widths.get(col, default_w)
             minwidth = col_minwidths.get(col, width)
@@ -784,23 +789,20 @@ class KnowledgeAuditPageMixin:
         for child in container.winfo_children():
             child.destroy()
         if score is None:
+            ttk.Label(container, text=self._audit_t(
+                'audit.health.unavailable',
+                default='No score available. The selection contains no published process.',
+            ), wraplength=520).pack(anchor='w')
             return
-        try:
-            import ttkbootstrap as _tb
-        except Exception:
-            _tb = None
         if score >= 80:
-            color = 'success'
             status_text = self.tr('knowledge_audit.v2.health.healthy', default='Healthy')
             icon = '💚'
             status_fg = '#2e7d32'
         elif score >= 60:
-            color = 'warning'
             status_text = self.tr('knowledge_audit.v2.health.needs_work', default='Needs work')
             icon = '🧡'
             status_fg = '#b76e00'
         else:
-            color = 'danger'
             status_text = self.tr('knowledge_audit.v2.health.critical', default='Critical')
             icon = '❤️'
             status_fg = '#c62828'
@@ -809,33 +811,24 @@ class KnowledgeAuditPageMixin:
         card.pack_propagate(False)
         card.pack(side='left')
 
-        if _tb is not None:
-            accent = _tb.Frame(card, bootstyle=color, width=4)
-        else:
-            accent = ttk.Frame(card, width=4)
+        accent = tk.Frame(card, background=status_fg, width=4)
         accent.pack(side='left', fill='y')
 
         content = ttk.Frame(card, padding=(12, 10))
         content.pack(side='left', fill='both', expand=True)
 
         icon_lbl_kwargs = {'text': icon, 'font': ('Segoe UI', 28)}
-        if _tb is not None:
-            icon_lbl = _tb.Label(content, bootstyle=color, **icon_lbl_kwargs)
-        else:
-            icon_lbl = ttk.Label(content, **icon_lbl_kwargs)
+        icon_lbl = ttk.Label(content, foreground=status_fg, **icon_lbl_kwargs)
         icon_lbl.pack(side='left', padx=(0, 12))
 
         text_area = ttk.Frame(content)
         text_area.pack(side='left', fill='both', expand=True)
 
         value_kwargs = {
-            'text': f'{int(round(score))}%',
+            'text': f'{score} / 100',
             'font': ('Segoe UI', 22, 'bold'),
         }
-        if _tb is not None:
-            value_lbl = _tb.Label(text_area, bootstyle=color, **value_kwargs)
-        else:
-            value_lbl = ttk.Label(text_area, **value_kwargs)
+        value_lbl = ttk.Label(text_area, foreground=status_fg, **value_kwargs)
         value_lbl.pack(anchor='w')
 
         ttk.Label(
@@ -851,6 +844,19 @@ class KnowledgeAuditPageMixin:
             font=('Segoe UI', 10, 'bold'),
             foreground=status_fg,
         ).pack(anchor='w', pady=(2, 0))
+
+        data = self.audit_diagnostic
+        counts = data.score
+        ttk.Label(
+            container, wraplength=420, justify='left',
+            text=self._audit_t(
+                'audit.health.details',
+                default=('{day} · H = max(0, 100 − 5C − 5O − 3G)\n'
+                         'C (coverage gaps) = {c} · O (overdue) = {o} · G (governance) = {g}\n'
+                         'Heuristic points. See the help for limits and exclusions.'),
+                day=data.day.isoformat(), c=counts.coverage, o=counts.overdue, g=counts.governance,
+            ),
+        ).pack(side='left', padx=12)
 
     def _render_audit_recommendations(self, recos):
         container = getattr(self, 'audit_recommendations_container', None)
@@ -875,54 +881,40 @@ class KnowledgeAuditPageMixin:
             action_label = reco.get('action_label')
             code = reco.get('code')
             if action_label and code:
-                import ttkbootstrap as _tb
-                _tb.Button(
+                ttk.Button(
                     banner,
                     text=action_label,
-                    bootstyle=reco.get('level', 'info'),
                     command=lambda c=code: self._audit_run_recommendation_action(c),
                 ).pack(side='right', padx=(8, 0))
 
-    def _audit_filtered_items(self):
-        scope = getattr(self, 'audit_scope_var', tk.StringVar(value='Global')).get()
-        inst = getattr(self, 'audit_institution_var', tk.StringVar(value='All')).get()
-        dept = getattr(self, 'audit_department_var', tk.StringVar(value='All')).get()
-        type_filter = getattr(self, 'audit_type_var', tk.StringVar(value='All')).get()
-        status_filter = getattr(self, 'audit_status_var', tk.StringVar(value='All')).get()
-        procs = get_process_catalog()
-        assets = get_knowledge_assets_catalog()
+    def _audit_filter_options(self):
+        all_label = self._audit_t('filters.all', default='All')
+        return {
+            'scope': {code: self._audit_t('filters.' + code.lower(), default=code)
+                      for code in ('Global', 'Institution', 'Department')},
+            'status': {'All': all_label, **{s: self.tr_status(s) for s in
+                       ('Draft', 'Under Review', 'Published', 'Superseded', 'Retired')}},
+            'type': {'All': all_label, 'Process': self._audit_t('audit.item_type.process', default='Process'),
+                     **{code: self.tr('wizard.v2.capture.type.' + code + '.name', default=code)
+                        for code in ('ADR', 'KA', 'SOP', 'CHECKLIST', 'FAQ', 'AAR')}},
+        }
 
-        process_meta = {int(proc['id']): (get_process_by_id(proc['id']) or {}) for proc in procs}
+    def _audit_filters(self):
+        def selected(key):
+            var = getattr(self, 'audit_' + key + '_var', None)
+            if var is None:
+                return 'Global' if key == 'scope' else 'All'
+            label = var.get()
+            if label == self._audit_t('filters.all', default='All'):
+                return 'All'
+            options = getattr(self, 'audit_filter_labels', {}).get(key, {})
+            return next((code for code, shown in options.items() if shown == label), label)
 
-        if scope in ('Institution', 'Department'):
-            procs = [
-                proc for proc in procs
-                if inst == 'All' or process_meta.get(int(proc['id']), {}).get('institution') == inst
-            ]
-            if scope == 'Department':
-                procs = [
-                    proc for proc in procs
-                    if dept == 'All' or process_meta.get(int(proc['id']), {}).get('department') == dept
-                ]
+        return AuditFilters(scope=selected('scope'), institution=selected('institution'),
+                            department=selected('department'), item_type=selected('type'),
+                            status=selected('status'))
 
-        allowed_process_ids = {int(proc['id']) for proc in procs}
-        if scope in ('Institution', 'Department'):
-            assets = [asset for asset in assets if not asset.get('process_id') or int(asset.get('process_id')) in allowed_process_ids]
-
-        type_filter_code = {'Decision Record': 'ADR', 'Knowledge Article': 'KA'}.get(type_filter, type_filter)
-        if type_filter_code == 'Process':
-            assets = []
-        elif type_filter_code in ('ADR', 'KA'):
-            procs = []
-            assets = [asset for asset in assets if (asset.get('asset_type') or '').upper() == type_filter_code]
-
-        if status_filter != 'All':
-            procs = [proc for proc in procs if normalize_status(proc.get('status')) == status_filter]
-            assets = [asset for asset in assets if normalize_status(asset.get('status')) == status_filter]
-
-        return procs, assets
-
-    def refresh_knowledge_audit(self):
+    def refresh_knowledge_audit(self, *, reference_day=None):
         if not hasattr(self, 'audit_body'):
             return
         role = self._current_user_role()
@@ -936,109 +928,89 @@ class KnowledgeAuditPageMixin:
                 if col_count > 1:
                     row[1] = viewer_msg
                 self._audit_insert_rows(tree, [tuple(row)])
+            self.audit_diagnostic = None
+            for var in self.audit_summary_vars.values():
+                var.set('—')
+            if hasattr(self, 'audit_review_detail'):
+                self.audit_review_detail.configure(text=read_only_label)
             self._render_audit_recommendations([])
             self._render_audit_health_score(None)
             return
 
         actors = self._actor_names()
-        procs, assets = self._audit_filtered_items()
-        c = get_connection().cursor()
+        conn = get_connection()
+        c = conn.cursor()
+        filters = self._audit_filters()
+        all_label = self._audit_t('filters.all', default='All')
+        actor_id = getattr(self, 'current_user_actor_id', None)
+        actor = normalize_actor(actor_id, role, get_access_groups_for_actor(actor_id) if actor_id else ())
 
-        all_procs = get_process_catalog()
-        institutions = ['All'] + sorted({(get_process_by_id(p['id']) or {}).get('institution') for p in all_procs if (get_process_by_id(p['id']) or {}).get('institution')})
-        departments = ['All'] + sorted({(get_process_by_id(p['id']) or {}).get('department') for p in all_procs if (get_process_by_id(p['id']) or {}).get('department')})
-        self.audit_institution_cb.configure(values=institutions)
-        self.audit_department_cb.configure(values=departments)
-        if self.audit_institution_var.get() not in institutions:
-            self.audit_institution_var.set('All')
-        if self.audit_department_var.get() not in departments:
-            self.audit_department_var.set('All')
+        def visible(row):
+            return can_actor_view_entity(actor, row)[0]
 
-        published = [p for p in procs if normalize_status(p.get('status')) == 'Published']
-        linked_assets = defaultdict(list)
-        for a in assets:
-            pid = a.get('process_id')
-            if pid:
-                linked_assets[int(pid)].append(a)
+        places = [dict(zip(('institution', 'department', 'classification', 'access_group_id',
+                            'owner_actor_id', 'validator_actor_id'), row))
+                  for row in c.execute('SELECT DISTINCT institution, department, classification, '
+                                       'access_group_id, owner_actor_id, validator_actor_id FROM processes')]
+        places = [p for p in places if visible(p)]
+        self.audit_institution_cb.configure(
+            values=[all_label] + sorted({p['institution'] for p in places if p['institution']}),
+            state='disabled' if filters.scope == 'Global' else 'readonly',
+        )
+        self.audit_department_cb.configure(
+            values=[all_label] + sorted({p['department'] for p in places if p['department']}),
+            state='readonly' if filters.scope == 'Department' else 'disabled',
+        )
+        data = evaluate_health(conn, reference_day=reference_day or date.today(),
+                               filters=filters, visible=visible)
+        self.audit_diagnostic = data
+        process_ids = {p['id'] for p in data.processes}
+        asset_ids = {a['id'] for a in data.assets}
+        all_records = filters.global_unfiltered and role == ROLES['ADMIN']
+        counts = data.score
         yes_label = self._audit_t('audit.yes', default='Yes')
         no_label = self._audit_t('audit.no', default='No')
         coverage_rows = []
-        coverage_gap_count = 0
-        for p in published:
-            pid = int(p['id'])
-            linked = linked_assets.get(pid, [])
-            has_ka = any((a.get('asset_type') or '').upper() == 'KA' for a in linked)
-            has_adr = any((a.get('asset_type') or '').upper() == 'ADR' for a in linked)
-            if has_ka and has_adr:
-                status = self._audit_t('audit.coverage_status.good', default='Good')
-            elif has_ka or has_adr:
-                status = self._audit_t('audit.coverage_status.partial', default='Partial')
-                coverage_gap_count += 1
-            else:
-                status = self._audit_t('audit.coverage_status.missing', default='Missing')
-                coverage_gap_count += 1
-            meta = get_process_by_id(pid) or {}
-            coverage_rows.append((pid, p.get('name', ''), meta.get('department') or '—', yes_label if has_ka else no_label, yes_label if has_adr else no_label, status))
+        coverage_gap_count = counts.coverage
+        for proc, has_ka, has_adr in data.coverage:
+            level = 'good' if has_ka and has_adr else 'partial' if has_ka or has_adr else 'missing'
+            status = self._audit_t('audit.coverage_status.' + level, default=level.title())
+            coverage_rows.append((proc['id'], proc['title'], proc['department'] or '—',
+                                  yes_label if has_ka else no_label, yes_label if has_adr else no_label, status))
 
-        today = date.today().isoformat()
-        in30 = (date.today() + timedelta(days=30)).isoformat()
         review_rows = []
-        overdue = missing_sched = missing_validator = due_soon = 0
-        gap_overdue = self._audit_t('audit.review_gap.overdue_review', default='Overdue review')
-        gap_missing_sched = self._audit_t('audit.review_gap.missing_schedule', default='Missing review schedule')
-        gap_due_soon = self._audit_t('audit.review_gap.due_soon', default='Due in next 30 days')
-        gap_missing_validator = self._audit_t('audit.review_gap.missing_validator', default='Missing validator')
+        overdue = counts.overdue
+        review_counts = data.review_counts
+        missing_sched = review_counts['missing_schedule']
+        missing_validator = review_counts['missing_validator']
+        due_soon = review_counts['due_soon']
         item_process = self._audit_t('audit.item_type.process', default='Process')
-        item_asset = self._audit_t('audit.item_type.asset', default='Asset')
-        for p in published:
-            meta = get_process_by_id(p['id']) or {}
-            nrd = meta.get('next_review_date') or ''
-            validator = meta.get('validator_actor_id')
-            gap = None
-            if nrd and nrd < today:
-                gap = gap_overdue; overdue += 1
-            elif not nrd:
-                gap = gap_missing_sched; missing_sched += 1
-            elif nrd <= in30:
-                gap = gap_due_soon; due_soon += 1
-            if not validator:
-                missing_validator += 1
-                gap = gap or gap_missing_validator
-            if gap:
-                review_rows.append((item_process, p['id'], p.get('name', ''), actors.get(meta.get('owner_actor_id'), '—'), actors.get(validator, '—'), nrd or '—', gap))
-        pub_assets = [a for a in assets if normalize_status(a.get('status')) == 'Published']
-        for a in pub_assets:
-            nrd = a.get('next_review_date') or ''
-            validator = a.get('validator_actor_id')
-            gap = None
-            if nrd and nrd < today:
-                gap = gap_overdue; overdue += 1
-            elif not nrd:
-                gap = gap_missing_sched; missing_sched += 1
-            elif nrd <= in30:
-                gap = gap_due_soon; due_soon += 1
-            if not validator:
-                missing_validator += 1
-                gap = gap or gap_missing_validator
-            if gap:
-                review_rows.append((a.get('asset_type') or item_asset, a['id'], a.get('title', ''), actors.get(a.get('owner_actor_id'), '—'), actors.get(validator, '—'), nrd or '—', gap))
+        for item, gap in data.review:
+            item_type = item_process if item['kind'] == 'Process' else item['kind']
+            review_rows.append((item_type, item['id'], item['title'],
+                                actors.get(item['owner_actor_id'], '—'), actors.get(item['validator_actor_id'], '—'),
+                                item['next_review_date'] or '—', self._audit_t('audit.review_gap.' + gap, default=gap)))
+        if hasattr(self, 'audit_review_detail'):
+            self.audit_review_detail.configure(text=self._audit_t(
+                'card.review.detail',
+                default='Overdue {overdue} · Missing date {dates} · Missing validator {validators}',
+                overdue=overdue, dates=missing_sched, validators=missing_validator,
+            ))
 
         task_rows = c.execute('SELECT process_id, actor_id FROM tasks ORDER BY id').fetchall()
         actor_proc = defaultdict(set)
         actor_task = Counter()
         proc_actor = defaultdict(list)
         for pid, aid in task_rows:
-            if not aid:
+            if not aid or pid not in process_ids:
                 continue
             actor_proc[aid].add(pid)
             actor_task[aid] += 1
             proc_actor[pid].append(aid)
-        inter = get_global_interactions()
-        in_counts = Counter()
-        out_counts = Counter()
-        for row in inter:
-            in_counts[row['to']] += int(row.get('weight') or 0)
-            out_counts[row['from']] += int(row.get('weight') or 0)
+        in_counts, out_counts = Counter(), Counter()
+        for assigned in proc_actor.values():
+            in_counts.update(assigned[1:])
+            out_counts.update(assigned[:-1])
         dep_rows = []
         single_point_label = self.tr('knowledge_audit.v2.dependency.note.single_point', default='Single-point candidate')
         monitor_load_label = self.tr('knowledge_audit.v2.dependency.note.monitor', default='Monitor load')
@@ -1046,10 +1018,24 @@ class KnowledgeAuditPageMixin:
             name = actors.get(aid, self._audit_t('audit.actor_fallback', default='Actor #{id}', id=aid))
             dominated = sum(1 for plist in proc_actor.values() if plist and Counter(plist).most_common(1)[0][0] == aid and Counter(plist).most_common(1)[0][1] / len(plist) >= 0.7)
             note = single_point_label if dominated >= 2 or len(actor_proc[aid]) >= 5 else monitor_load_label
-            dep_rows.append((name, len(actor_proc[aid]), tcount, in_counts.get(name, 0), out_counts.get(name, 0), note))
+            dep_rows.append((name, len(actor_proc[aid]), tcount, in_counts[aid], out_counts[aid], note))
         dependency_count = sum(1 for r in dep_rows if r[-1] == single_point_label)
 
-        sf = c.execute("SELECT query, COUNT(*) as cnt, SUM(CASE WHEN solved=1 THEN 1 ELSE 0 END) FROM search_feedback GROUP BY query ORDER BY cnt DESC LIMIT 30").fetchall()
+        # Group after attribution. A query with no associated process is
+        # repository-level evidence only. Never apply an arbitrary department.
+        feedback = Counter()
+        solved_by_query = Counter()
+        for pid, q, n, solved in c.execute(
+            'SELECT process_id, query, COUNT(*), SUM(solved=1) FROM search_feedback GROUP BY process_id, query'
+        ):
+            if all_records or pid in process_ids:
+                feedback[q] += n
+                solved_by_query[q] += solved or 0
+        sf = [(q, n, solved_by_query[q]) for q, n in feedback.most_common(30)]
+
+        def match_count_for(query):
+            return sum(hit['asset_id'] in asset_ids for hit in search_knowledge_assets(query, limit=-1))
+
         search_rows = []
         unsolved_topics = 0
         sig_unserved = self._audit_t('audit.search_signal.unserved', default='Unserved topic')
@@ -1059,9 +1045,9 @@ class KnowledgeAuditPageMixin:
         for q, cnt, solved in sf:
             if not q:
                 continue
-            matches = search_knowledge_assets(q, limit=10)
+            matches = match_count_for(q)
             success = (float(solved or 0) / float(cnt or 1)) * 100.0
-            if len(matches) == 0 and cnt >= 2:
+            if matches == 0 and cnt >= 2:
                 signal = sig_unserved
                 unsolved_topics += 1
             elif success < 40 and cnt >= 2:
@@ -1071,7 +1057,7 @@ class KnowledgeAuditPageMixin:
                 signal = sig_low_help
             else:
                 signal = sig_monitor
-            search_rows.append((q, cnt, f'{success:.1f}%', len(matches), signal))
+            search_rows.append((q, cnt, f'{success:.1f}%', matches, signal))
 
         ka_feedback_rows = c.execute(
             """
@@ -1081,13 +1067,12 @@ class KnowledgeAuditPageMixin:
               LEFT JOIN knowledge_assets ka ON ka.id = kf.asset_id
              GROUP BY kf.asset_id, ka.title
              ORDER BY cnt DESC
-             LIMIT 20
             """
         ).fetchall()
         low_help_assets = 0
         low_help_asset_label = self._audit_t('audit.search_signal.low_helpfulness_asset', default='Low helpfulness asset')
         for aid, cnt, helpful, title in ka_feedback_rows:
-            if not aid or (cnt or 0) < 2:
+            if aid not in asset_ids or (cnt or 0) < 2:
                 continue
             helpful_rate = (float(helpful or 0) / float(cnt or 1)) * 100.0
             if helpful_rate < 60.0:
@@ -1096,17 +1081,15 @@ class KnowledgeAuditPageMixin:
                 ka_label = self._audit_t('audit.ka_with_title', default='Knowledge Article #{aid}: {title}', aid=aid, title=display_title)
                 search_rows.append((ka_label, cnt, f'{helpful_rate:.1f}%', 1, low_help_asset_label))
 
-        retrieval_rows = c.execute(
-            """
-            SELECT COALESCE(NULLIF(query,''), '(unknown topic)') AS topic,
-                   COUNT(*) AS cnt,
-                   AVG(COALESCE(seconds_to_open, 0)) AS avg_sec
-              FROM retrieval_metrics
-             GROUP BY topic
-             ORDER BY cnt DESC
-             LIMIT 25
-            """
-        ).fetchall()
+        retrieval_counts, retrieval_seconds = Counter(), Counter()
+        for pid, topic, n, seconds in c.execute(
+            "SELECT process_id, COALESCE(NULLIF(query,''), '(unknown topic)') AS topic, "
+            "COUNT(*), SUM(COALESCE(seconds_to_open,0)) FROM retrieval_metrics GROUP BY process_id, topic"
+        ):
+            if all_records or pid in process_ids:
+                retrieval_counts[topic] += n
+                retrieval_seconds[topic] += seconds
+        retrieval_rows = [(q, n, retrieval_seconds[q] / n) for q, n in retrieval_counts.most_common(25)]
         slow_topics = 0
         unknown_topic = self._audit_t('audit.unknown_topic', default='(unknown topic)')
         for topic, cnt, avg_sec in retrieval_rows:
@@ -1115,117 +1098,37 @@ class KnowledgeAuditPageMixin:
             slow_topics += 1
             is_unknown = topic == '(unknown topic)'
             display_topic = unknown_topic if is_unknown else topic
-            match_count = 0 if is_unknown else len(search_knowledge_assets(topic, limit=10))
+            match_count = 0 if is_unknown else match_count_for(topic)
             slow_signal = self._audit_t('audit.search_signal.slow_retrieval', default='Slow retrieval ({avg_sec} avg)', avg_sec=f'{avg_sec:.1f}s')
             search_rows.append((display_topic, cnt, '—', match_count, slow_signal))
 
         gov_rows = []
-        stale_drafts = stuck_reviews = meta_issues = 0
+        governance_counts = Counter(reason for _, reason, _, _ in data.governance)
+        stale_drafts = governance_counts['stale_draft']
+        stuck_reviews = governance_counts['stuck_review']
+        meta_issues = counts.governance - stale_drafts - stuck_reviews
+        for item, reason, days, repeats in data.governance:
+            item_type = item_process if item['kind'] == 'Process' else item['kind']
+            age = '—'
+            if days is not None:
+                age = (self._audit_t('audit.age_day_one', default='1 day') if days == 1 else
+                       self._audit_t('audit.age_days_n', default='{days} days', days=days))
+            gap = self._audit_t('audit.governance_gap.' + reason, default=reason, cnt=repeats)
+            assigned = item['validator_actor_id'] if reason == 'stuck_review' else item['owner_actor_id']
+            gov_rows.append((item_type, item['id'], item['title'], self.tr_status(item['status']),
+                             gap, age, actors.get(assigned, '—')))
+
         promoted_feedback_rows = []
-
-        def _table_columns(table_name):
-            rows = c.execute(f"PRAGMA table_info({table_name})").fetchall()
-            return {r[1] for r in rows}
-
-        proc_cols = _table_columns('processes')
-        proc_age_col = 'created_at' if 'created_at' in proc_cols else ('approved_at' if 'approved_at' in proc_cols else None)
-        proc_age_expr = proc_age_col if proc_age_col else "NULL"
-        proc_rows = c.execute(
-            f"SELECT id,name,status,owner_actor_id,validator_actor_id,effective_date,{proc_age_expr} FROM processes"
-        ).fetchall()
-        gov_stale_draft = self._audit_t('audit.governance_gap.stale_draft', default='Stale draft (>30d)')
-        gov_stuck_review = self._audit_t('audit.governance_gap.stuck_review', default='Stuck under review (>14d)')
-        gov_missing_eff = self._audit_t('audit.governance_gap.missing_effective_date', default='Published missing effective date')
-        gov_orphan = self._audit_t('audit.governance_gap.orphan_metadata', default='Orphaned owner/validator metadata')
-        gov_invalid_link = self._audit_t('audit.governance_gap.invalid_link', default='Invalid linked process reference')
-        for pid, name, status, owner, validator, eff, created in proc_rows:
-            s = normalize_status(status)
-            s_display = self.tr_status(s) if s else s
-            age = '—'
-            age_days = None
-            if created:
-                try:
-                    age_days = (datetime.utcnow() - datetime.fromisoformat(created)).days
-                    if age_days == 1:
-                        age = self._audit_t('audit.age_day_one', default='1 day')
-                    else:
-                        age = self._audit_t('audit.age_days_n', default='{days} days', days=age_days)
-                except Exception:
-                    age_days = None
-                    age = '—'
-            if s == 'Draft' and age_days is not None and age_days > 30:
-                stale_drafts += 1
-                gov_rows.append((item_process, pid, name, s_display, gov_stale_draft, age, actors.get(owner, '—')))
-            if s == 'Under Review' and age_days is not None and age_days > 14:
-                stuck_reviews += 1
-                gov_rows.append((item_process, pid, name, s_display, gov_stuck_review, age, actors.get(validator, '—')))
-            if s == 'Published' and not eff:
-                meta_issues += 1
-                gov_rows.append((item_process, pid, name, s_display, gov_missing_eff, age, actors.get(owner, '—')))
-            if not owner or not validator:
-                meta_issues += 1
-                gov_rows.append((item_process, pid, name, s_display, gov_orphan, age, actors.get(owner or validator, '—')))
-
-        asset_cols = _table_columns('knowledge_assets')
-        asset_age_col = 'created_at' if 'created_at' in asset_cols else ('updated_at' if 'updated_at' in asset_cols else None)
-        asset_age_expr = asset_age_col if asset_age_col else "NULL"
-        asset_rows = c.execute(
-            f"SELECT id,title,asset_type,status,owner_actor_id,validator_actor_id,effective_date,process_id,{asset_age_expr} FROM knowledge_assets"
-        ).fetchall()
-        for aid, title, atype, status, owner, validator, eff, process_id, created in asset_rows:
-            s = normalize_status(status)
-            s_display = self.tr_status(s) if s else s
-            age = '—'
-            age_days = None
-            if created:
-                try:
-                    age_days = (datetime.utcnow() - datetime.fromisoformat(created)).days
-                    if age_days == 1:
-                        age = self._audit_t('audit.age_day_one', default='1 day')
-                    else:
-                        age = self._audit_t('audit.age_days_n', default='{days} days', days=age_days)
-                except Exception:
-                    age_days = None
-                    age = '—'
-            if s == 'Draft' and age_days is not None and age_days > 30:
-                stale_drafts += 1
-                gov_rows.append((atype, aid, title, s_display, gov_stale_draft, age, actors.get(owner, '—')))
-            if s == 'Under Review' and age_days is not None and age_days > 14:
-                stuck_reviews += 1
-                gov_rows.append((atype, aid, title, s_display, gov_stuck_review, age, actors.get(validator, '—')))
-            if s == 'Published' and not eff:
-                meta_issues += 1
-                gov_rows.append((atype, aid, title, s_display, gov_missing_eff, age, actors.get(owner, '—')))
-            if not owner or not validator:
-                meta_issues += 1
-                gov_rows.append((atype, aid, title, s_display, gov_orphan, age, actors.get(owner or validator, '—')))
-            if process_id and not get_process_by_id(process_id):
-                meta_issues += 1
-                gov_rows.append((atype, aid, title, s_display, gov_invalid_link, age, actors.get(owner, '—')))
-
-        repeat_change_rows = c.execute(
-            """
-            SELECT item_type, item_id, COUNT(*) AS cnt
-              FROM review_comments
-             WHERE LOWER(COALESCE(to_status,''))='draft'
-             GROUP BY item_type, item_id
-            HAVING COUNT(*) >= 2
-            ORDER BY cnt DESC
-            LIMIT 20
-            """
-        ).fetchall()
-        ka_adr_label = self._audit_t('audit.item_type.ka_adr', default='Knowledge Article/Decision Record')
-        draft_display = self.tr_status('Draft')
-        for item_type, item_id, cnt in repeat_change_rows:
-            meta_issues += 1
-            label_type = item_process if (item_type or '').lower() == 'process' else ka_adr_label
-            item_label = self._audit_t('audit.item_label', default='Item #{item_id}', item_id=item_id)
-            repeat_gap = self._audit_t('audit.governance_gap.repeat_changes', default='Repeated request-changes cycle ({cnt}x)', cnt=cnt)
-            gov_rows.append((label_type, item_id, item_label, draft_display, repeat_gap, '—', '—'))
-
+        scoped_feedback = {fid for fid, kind, ident in c.execute(
+            'SELECT id, lower(linked_item_type), linked_item_id FROM km_feedback_entries'
+        ) if (kind == 'process' and ident in process_ids)
+            or (kind in ('asset', 'knowledge_asset', 'adr', 'ka', 'faq', 'sop', 'aar', 'checklist')
+                and ident in asset_ids)}
         audit_input_by_promotion = {int(row.get('promotion_id')): row for row in list_audit_inputs(limit=400)}
         pending_review_label = self._audit_t('audit.disposition.pending_review', default='Pending Review')
         for promotion in list_feedback_promotions(promotion_type='AuditInput', include_feedback=True, limit=200):
+            if not all_records and promotion.get('feedback_entry_id') not in scoped_feedback:
+                continue
             ai = audit_input_by_promotion.get(int(promotion.get('id')))
             disposition = (ai or {}).get('disposition') or pending_review_label
             if disposition == 'Pending Review':
@@ -1245,6 +1148,10 @@ class KnowledgeAuditPageMixin:
                 )
             )
 
+        def recommend(key, n, default):
+            suffix = '_one' if n == 1 else ''
+            return self._audit_t('audit.reco.' + key + suffix, count=n, default=default)
+
         recos = []
         high_label = self._tr_audit_priority('High')
         medium_label = self._tr_audit_priority('Medium')
@@ -1252,7 +1159,7 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'danger',
                 'priority': high_label,
-                'message': self._audit_t('audit.reco.coverage', default='Create Knowledge Article/Decision Record links for {count} published processes with partial/missing coverage.', count=coverage_gap_count),
+                'message': recommend('coverage', coverage_gap_count, 'Create Knowledge Article/Decision Record links for {count} published processes with partial/missing coverage.'),
                 'action_label': self._audit_t('audit.reco_action.process_form', default='Open Model → Process Form'),
                 'code': 'process_form',
             })
@@ -1260,15 +1167,23 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'danger',
                 'priority': high_label,
-                'message': self._audit_t('audit.reco.overdue', default='Review {count} overdue published items and update their next review dates.', count=overdue),
+                'message': recommend('overdue', overdue, 'Review {count} overdue published items and update their next review dates.'),
                 'action_label': self._audit_t('audit.reco_action.review_calendar', default='Open Governance → Review Calendar'),
+                'code': 'review_calendar',
+            })
+        if missing_sched:
+            recos.append({
+                'level': 'warning',
+                'priority': medium_label,
+                'message': recommend('missing_schedule', missing_sched, 'Set missing review dates ({count}).'),
+                'action_label': self._audit_t('audit.reco_action.review_calendar', default='Open review calendar'),
                 'code': 'review_calendar',
             })
         if missing_validator:
             recos.append({
                 'level': 'warning',
                 'priority': medium_label,
-                'message': self._audit_t('audit.reco.missing_validator', default='Assign validators to {count} items missing review ownership.', count=missing_validator),
+                'message': recommend('missing_validator', missing_validator, 'Assign validators to {count} items missing review ownership.'),
                 'action_label': self._audit_t('audit.reco_action.validation_queue', default='Open Governance → Validation Queue'),
                 'code': 'validation_queue',
             })
@@ -1276,7 +1191,7 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'warning',
                 'priority': medium_label,
-                'message': self._audit_t('audit.reco.dependency', default='Diversify assignments for {count} dependency-risk actors/process zones.', count=dependency_count),
+                'message': recommend('dependency', dependency_count, 'Diversify assignments for {count} dependency-risk actors/process zones.'),
                 'action_label': self._audit_t('audit.reco_action.insights', default='Open Insights → Analysis'),
                 'code': 'insights',
             })
@@ -1284,7 +1199,7 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'danger',
                 'priority': high_label,
-                'message': self._audit_t('audit.reco.unsolved', default='Create Knowledge Article for {count} repeated unsolved/unserved search topics.', count=unsolved_topics),
+                'message': recommend('unsolved', unsolved_topics, 'Create Knowledge Article for {count} repeated unsolved/unserved search topics.'),
                 'action_label': self._audit_t('audit.reco_action.search', default='Open Search'),
                 'code': 'search',
             })
@@ -1292,7 +1207,7 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'warning',
                 'priority': medium_label,
-                'message': self._audit_t('audit.reco.low_help', default='Improve or refactor {count} low-helpfulness KAs based on feedback.', count=low_help_assets),
+                'message': recommend('low_help', low_help_assets, 'Improve or refactor {count} low-helpfulness KAs based on feedback.'),
                 'action_label': self._audit_t('audit.reco_action.knowledge_assets', default='Open Model → Knowledge Assets'),
                 'code': 'knowledge_assets',
             })
@@ -1300,7 +1215,7 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'warning',
                 'priority': medium_label,
-                'message': self._audit_t('audit.reco.slow_topics', default='Investigate {count} slow-retrieval topics with high search demand.', count=slow_topics),
+                'message': recommend('slow_topics', slow_topics, 'Investigate {count} slow-retrieval topics with high search demand.'),
                 'action_label': self._audit_t('audit.reco_action.search', default='Open Search'),
                 'code': 'search',
             })
@@ -1308,7 +1223,7 @@ class KnowledgeAuditPageMixin:
             recos.append({
                 'level': 'warning',
                 'priority': medium_label,
-                'message': self._audit_t('audit.reco.governance', default='Clean governance integrity issues: {stale} stale drafts, {stuck} stuck reviews, {meta} metadata gaps.', stale=stale_drafts, stuck=stuck_reviews, meta=meta_issues),
+                'message': self._audit_t('audit.reco.governance', default='Check governance. Stale drafts ({stale}), stalled reviews ({stuck}), other gaps ({meta}).', stale=stale_drafts, stuck=stuck_reviews, meta=meta_issues),
                 'action_label': self._audit_t('audit.reco_action.admin_governance', default='Open Admin / Governance'),
                 'code': 'admin_governance',
             })
@@ -1317,11 +1232,9 @@ class KnowledgeAuditPageMixin:
         self.audit_summary_vars['review'].set(str(overdue + missing_sched + missing_validator))
         self.audit_summary_vars['dependency'].set(str(dependency_count))
         self.audit_summary_vars['search'].set(str(unsolved_topics + low_help_assets + slow_topics))
-        self.audit_summary_vars['governance'].set(str(stale_drafts + stuck_reviews + meta_issues))
-
-        governance_issue_count = stale_drafts + stuck_reviews + meta_issues
-        deductions = min(100, coverage_gap_count * 5 + overdue * 5 + governance_issue_count * 3)
-        health_score = max(0, 100 - deductions)
+        governance_issue_count = counts.governance
+        self.audit_summary_vars['governance'].set(str(governance_issue_count))
+        health_score = counts.points()
         self._render_audit_health_score(health_score)
 
         self._audit_insert_rows(self.audit_coverage_tree, coverage_rows)
@@ -3016,13 +2929,13 @@ class KnowledgeAuditPageMixin:
                 'The Audit Inputs tab is the main analytical workspace of the Knowledge Audit. '
                 "Everything below is computed from the data already in the system; you don't enter audit data directly here — you analyze it.\n\n"
                 'What the tab contains:\n'
-                '- Knowledge Health Score — A 0–100% aggregate of all five audit dimensions. Color: green (≥80%), amber (60–79%), red (<60%).\n'
+                '- Knowledge Health Score — A heuristic score using coverage gaps, overdue items and governance findings.\n'
                 '- Audit Filters — Scope the analysis to Global / a specific Institution / Department / Type / Status.\n'
                 '- Knowledge Audit Summary — Five metric cards, one per audit dimension, showing the count of issues found.\n'
                 '- Coverage & Gaps — Lists processes that lack a Knowledge Article or Decision Record.\n'
                 '- Dependency Risk — Identifies actors who concentrate too many process roles or handoffs (single-point-of-failure candidates).\n'
                 '- Search & Retrieval — Pairs user queries with their success rate and the number of matching assets, surfacing gap signals.\n'
-                '- Governance & Quality — Lists Review Gaps (items past their next review date) and Governance Gaps (items with metadata or workflow issues).\n'
+                '- Governance & Quality — Lists Review Gaps (overdue items, missing dates or validators) and Governance Gaps (items with metadata or workflow issues).\n'
                 '- Promoted Feedback Inputs — Feedback items that have been promoted to audit-level disposition, with rationale.\n'
                 '- Recommendations — Algorithmically-generated next-action banners with severity tags and direct navigation links.\n\n'
                 'How to read this tab:\n'
@@ -3097,31 +3010,26 @@ class KnowledgeAuditPageMixin:
         'health_score': (
             'About the Knowledge Health Score',
             (
-                'The Knowledge Health Score is a 0–100% aggregate of the five audit dimensions:\n\n'
-                '- Coverage (weight 25%) — Percentage of processes with both a Knowledge Article and a Decision Record\n'
-                '- Reviews (weight 20%) — Percentage of published items that are NOT overdue for periodic review\n'
-                '- Dependencies (weight 20%) — Percentage of actors below the single-point-of-failure threshold\n'
-                '- Search (weight 15%) — Average success rate of recent search queries\n'
-                '- Governance (weight 20%) — Percentage of items without metadata or workflow integrity issues\n\n'
-                'Color thresholds:\n'
-                '- Green (≥80%) — Healthy\n'
-                '- Amber (60–79%) — Needs work\n'
-                '- Red (<60%) — Critical\n\n'
-                "The score is computed live whenever you change Audit Filters. It is NOT a benchmark against other organizations; "
-                "it is your organization's current state against its own ideal."
+                'H = max(0, 100 − 5C − 5O − 3G) points.\n'
+                'C counts published processes missing a published article or decision record. Each process counts once.\n'
+                'O counts published items whose next review date is before the reference day.\n'
+                'G counts governance findings, including incomplete metadata, invalid links, ageing drafts and reviews, and repeated returns still open. A record may have several findings.\n'
+                '\n'
+                'Five points give immediate coverage and overdue issues greater priority than other governance findings (three points). These fixed weights are uncalibrated. Counts depend on the number of records and the filters. Avoid comparisons across organisations or claims of maturity.\n'
+                '\n'
+                'Review gaps include missing dates and validators. Only overdue reviews count towards O. A missing validator also triggers a metadata finding in G. Dependencies, search findings and missing dates contribute no direct penalty.\n'
+                '\n'
+                'Green starts at 80 points and amber at 60. Below 60 is red. Without a published process the score is unavailable.'
             ),
         ),
         'filters': (
             'About Audit Filters',
             (
-                'Filters scope the entire Audit Inputs analysis. Changing a filter recomputes the Health Score, all summary metrics, '
-                'and all drill-down tables on this tab.\n\n'
-                '- Scope — Global (whole organization) / Institution / Department. Sets the breadth.\n'
-                '- Institution — Specific institution to analyze (when Scope = Institution).\n'
-                '- Department — Specific department (when Scope = Department).\n'
-                '- Type — Filter to specific knowledge asset types (KA / ADR / SOP / etc.) or processes only.\n'
-                '- Status — Filter to specific lifecycle states (Draft / Under Review / Published / Archived).\n\n'
-                'Tip: Run a Global audit first to see overall health, then drill down to the worst-performing institution or department.'
+                'Choose Global, Institution or Department and then narrow the selection by type or status.\n'
+                '\n'
+                'An asset belongs to a department or institution through its linked process. Unlinked assets appear in the global scope. Process-only coverage checks still inspect supporting published items. Asset-only views show individual findings without a process score.\n'
+                '\n'
+                'Only records visible to the active actor are included. Search and feedback data without an attributable record appear only for an administrator in the unfiltered global view.'
             ),
         ),
         'summary_cards': (
@@ -3129,7 +3037,7 @@ class KnowledgeAuditPageMixin:
             (
                 'The five summary cards each surface one audit dimension\'s issue count.\n\n'
                 '- Coverage Gaps — Processes missing a Knowledge Article or Decision Record. Indicates documentation debt.\n'
-                '- Overdue Reviews — Published items past their Next Review Date. Indicates governance debt.\n'
+                '- Review gaps — Overdue items, missing dates and missing validators. Due soon is advisory.\n'
                 '- Dependency Risks — Actors with too many process roles or handoffs (single-point-of-failure candidates). Indicates resilience risk.\n'
                 '- Search-Supply Gaps — User search queries with low success rate or no matching assets. Indicates retrievability or content gaps.\n'
                 '- Governance Integrity — Items with metadata, workflow, or naming issues. Indicates quality discipline gaps.\n\n'
@@ -3145,7 +3053,7 @@ class KnowledgeAuditPageMixin:
                 '- Process — Process name\n'
                 '- Department — Owning department\n'
                 '- Has Knowledge Article — Whether the process has at least one published KA\n'
-                '- Has Decision Record — Whether the process has at least one ADR documenting key decisions\n'
+                '- Has Decision Record — Whether the process has at least one published ADR\n'
                 '- Coverage Status — Computed status based on the above\n\n'
                 'Action buttons:\n'
                 '- Open Process — Navigate to the Processes page with this process pre-selected\n'

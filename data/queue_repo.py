@@ -76,7 +76,7 @@ def get_review_calendar_asset_rows(status=None, validator_actor_id=None, limit=2
             'item_type': 'asset',
             'entity_kind': row['entity_kind'],
             'id': row['entity_id'],
-            'asset_type': 'ADR' if row['entity_kind'] == 'ADR' else 'KA',
+            'asset_type': row['entity_kind'],
             'title': row['title'],
             'status': row['status'],
             'owner_actor_id': row['owner_actor_id'],
@@ -87,7 +87,7 @@ def get_review_calendar_asset_rows(status=None, validator_actor_id=None, limit=2
             'review_frequency_months': row['review_frequency_months'],
         }
         for row in rows
-        if row.get('entity_kind') in ('ADR', 'KA')
+        if row.get('item_type') == 'asset'
     ]
 
 
@@ -230,7 +230,7 @@ def build_review_calendar_rows(actor_id=None, role=None, scope='global', window=
         due = _parse_iso_date(r[8])
         bucket = _review_due_bucket(due)
         status = normalize_status(r[3])
-        kind = 'ADR' if r[1] == 'ADR' else 'KA'
+        kind = r[1]
         if status != 'Published':
             _log(kind, r[0], r[2] or '', status, r[4], r[5], r[8], False, 'not_published')
             continue
@@ -382,7 +382,7 @@ def get_my_work_rows(actor_id, only_openable=False, limit=1000):
             'last_feedback_message': r[12] or '', 'last_feedback_at': r[13], 'last_feedback_by': r[14],
             'has_pending_feedback': int(r[15] or 0), 'effective_date': r[16],
         }
-        kind = 'ADR' if (row.get('asset_type') or 'ADR').upper() == 'ADR' else 'KA'
+        kind = row['asset_type'].upper()
         membership = evaluate_queue_membership(actor, normalize_entity(kind, row))
         include_wait, reason_wait = membership['Validation Queue']
         _queue_log('Validation Queue', kind, row['id'], row, include_wait, reason_wait)
@@ -460,7 +460,7 @@ def _my_work_candidates(limit=2000):
             COALESCE(ka.updated_at, ka.created_at, (
                 SELECT MAX(al.ts) FROM audit_log al WHERE al.entity_type='knowledge_asset' AND al.entity_id=ka.id
             ), '1970-01-01') AS updated_at,
-            CASE WHEN UPPER(COALESCE(ka.asset_type, 'ADR'))='ADR' THEN 'ADR' ELSE 'KA' END AS entity_kind
+            UPPER(COALESCE(ka.asset_type, 'ADR')) AS entity_kind
         FROM knowledge_assets ka
         ORDER BY ka.id DESC
         LIMIT ?

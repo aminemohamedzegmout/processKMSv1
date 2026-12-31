@@ -1,9 +1,10 @@
+from data.clock import utc_now
 import tkinter as tk
 from datetime import datetime, timedelta
 from tkinter import ttk, filedialog, messagebox
 
-from database import ROLES
-from data.repositories.governance_repo import clear_pending_feedback
+from database import ROLES, AssetVersionConflict
+from data.process_impact import asset_has_open_impact
 from data.repositories.task_repo import get_access_groups, get_all_employees
 from database import (
     insert_disposal_record,
@@ -39,6 +40,8 @@ from governance import (
     can_edit_asset,
     can_publish_asset,
     can_request_changes_entity,
+    can_retire_entity,
+    can_delete_entity,
     can_submit_asset_for_review,
     can_view_asset,
     get_current_user,
@@ -72,6 +75,7 @@ KA_LIFECYCLE_STAGES = (
     ('Draft', 'knowledge_assets.v2.lifecycle.draft', '#3b82f6'),
     ('Under Review', 'knowledge_assets.v2.lifecycle.under_review', '#f59e0b'),
     ('Published', 'knowledge_assets.v2.lifecycle.published', '#10b981'),
+    ('Superseded', 'status.superseded', '#64748b'),
     ('Retired', 'knowledge_assets.v2.lifecycle.retired', '#6b7280'),
 )
 
@@ -152,7 +156,7 @@ def _humanize_relative_time(timestamp):
             ts = datetime.strptime(raw[:10], '%Y-%m-%d')
         except (ValueError, TypeError):
             return str(timestamp)
-    delta = datetime.utcnow() - ts
+    delta = utc_now() - ts
     if delta < timedelta(minutes=1):
         return 'just now'
     if delta < timedelta(hours=1):
@@ -304,7 +308,7 @@ class KnowledgeAssetsSectionMixin:
         f1.grid_columnconfigure(1, weight=1)
         ttk.Label(f1, text=self.tr('model.ka.filter.search', default='Search:')).grid(row=0, column=0, padx=(0, 8))
         ttk.Entry(f1, textvariable=self.ka_search_var).grid(row=0, column=1, sticky='ew')
-        self.ka_search_var.trace('w', lambda *_: self.debounce('ka_search', 300, self.refresh_knowledge_assets_list))
+        self.ka_search_var.trace_add('write', lambda *_: self.debounce('ka_search', 300, self.refresh_knowledge_assets_list))
 
         # PART 12: type chip filters with counts (clickable). All 7 chips
         # always render inside a horizontally scrollable strip so none are
@@ -344,7 +348,7 @@ class KnowledgeAssetsSectionMixin:
         f2 = ttk.Frame(self.ka_advanced_panel)
         f2.grid(row=0, column=0, sticky='ew')
         ttk.Label(f2, text=self.tr('model.ka.filter.status', default='Status')).grid(row=0, column=0, sticky='w')
-        ttk.Combobox(f2, textvariable=self.ka_status_var, state='readonly', values=['All', 'Draft', 'Under Review', 'Published', 'Retired'], width=14).grid(row=0, column=1, padx=(8, 12))
+        ttk.Combobox(f2, textvariable=self.ka_status_var, state='readonly', values=['All', 'Draft', 'Under Review', 'Published', 'Superseded', 'Retired'], width=14).grid(row=0, column=1, padx=(8, 12))
         ttk.Label(f2, text=self.tr('model.ka.filter.class', default='Class')).grid(row=0, column=2, sticky='w')
         ttk.Combobox(f2, textvariable=self.ka_class_var, state='readonly', values=['All', 'Public', 'Internal', 'Confidential', 'Restricted'], width=14).grid(row=0, column=3, padx=(8, 0))
         f3 = ttk.Frame(self.ka_advanced_panel)
@@ -354,10 +358,10 @@ class KnowledgeAssetsSectionMixin:
         self.ka_process_filter_cb.grid(row=0, column=1, padx=(8, 0))
         self.ka_process_filter_cb.bind('<<ComboboxSelected>>', lambda _e: self.refresh_knowledge_assets_list())
         # Keep the type filter wired to the chip bar (no visible combo).
-        self.ka_type_filter_var.trace('w', lambda *_: self.refresh_knowledge_assets_list())
-        self.ka_status_var.trace('w', lambda *_: self._on_ka_advanced_filter_changed())
-        self.ka_class_var.trace('w', lambda *_: self._on_ka_advanced_filter_changed())
-        self.ka_process_filter_var.trace('w', lambda *_: self._on_ka_advanced_filter_changed())
+        self.ka_type_filter_var.trace_add('write', lambda *_: self.refresh_knowledge_assets_list())
+        self.ka_status_var.trace_add('write', lambda *_: self._on_ka_advanced_filter_changed())
+        self.ka_class_var.trace_add('write', lambda *_: self._on_ka_advanced_filter_changed())
+        self.ka_process_filter_var.trace_add('write', lambda *_: self._on_ka_advanced_filter_changed())
 
         # PART 1: card-style treeview with proper columns.
         wrap = ttk.Frame(left, style='Card.TFrame')
@@ -490,7 +494,7 @@ class KnowledgeAssetsSectionMixin:
         self.ka_retention_period_var = tk.StringVar()
         self._ka_retention_codes = ['', 'operational', 'decision_record', 'audit_evidence', 'access_log', 'personal_data', 'superseded_version']
         self.ka_retention_display_var = tk.StringVar()
-        self.ka_retention_display_var.trace('w', lambda *_: self.ka_retention_category_var.set(
+        self.ka_retention_display_var.trace_add('write', lambda *_: self.ka_retention_category_var.set(
             self._ka_retention_code_from_display(self.ka_retention_display_var.get())
         ))
         self.ka_bookmark_var = tk.StringVar(value=self.tr('model.ka.btn.bookmark', default='☆ Bookmark'))
@@ -762,8 +766,8 @@ class KnowledgeAssetsSectionMixin:
         # helpers can still reference it without crashing.
         self.btn_request_asset_access = self.btn_ka_restricted_request
 
-        self.ka_effective_var.trace('w', lambda *_: self._recompute_adr_next_review())
-        self.ka_review_freq_var.trace('w', lambda *_: self._recompute_adr_next_review())
+        self.ka_effective_var.trace_add('write', lambda *_: self._recompute_adr_next_review())
+        self.ka_review_freq_var.trace_add('write', lambda *_: self._recompute_adr_next_review())
         self.refresh_knowledge_assets_list()
         self.refresh_adr_permissions_ui()
 
@@ -914,7 +918,7 @@ class KnowledgeAssetsSectionMixin:
         self.ka_tv.delete(*self.ka_tv.get_children())
         q = self.ka_search_var.get().strip().lower()
         preset = self.ka_preset_var.get() or 'all'
-        today_str = datetime.utcnow().date().isoformat()
+        today_str = utc_now().date().isoformat()
         for item in rows:
             if q and q not in (item.get('title') or '').lower():
                 continue
@@ -1239,11 +1243,14 @@ class KnowledgeAssetsSectionMixin:
         self._set_button_state(self.ka_btn_submit, submit_ok and not self.ka_is_draft_session, submit_reason)
         self._set_button_state(self.ka_btn_publish, publish_ok, publish_reason)
         self._set_button_state(self.ka_btn_version, new_ver_ok, new_ver_reason)
-        retire_ok = (status == 'Published' and role in (ROLES['ADMIN'], ROLES['REVIEWER']))
+        kind = asset.get('asset_type') or 'ADR'
+        request_ok, request_reason = can_request_changes_entity(kind, asset, actor_id, role)
+        self._set_button_state(self.ka_btn_request_changes, request_ok, request_reason)
+        retire_ok, retire_reason = can_retire_entity(kind, asset, actor_id, role)
         self._set_button_state(
             self.ka_btn_retire,
             retire_ok,
-            self.tr('model.ka.reason.retire_enabled', default='Enabled for Published + Admin/Reviewer.') if retire_ok else self.tr('model.ka.reason.retire_disabled', default='Disabled: requires Published and Admin/Reviewer.'),
+            retire_reason,
         )
         dispose_ok = (status == 'Retired' and role == ROLES['ADMIN'] and not self.ka_is_draft_session and self.current_asset_id is not None)
         self._set_button_state(
@@ -1261,12 +1268,10 @@ class KnowledgeAssetsSectionMixin:
         _active_type = self._active_asset_type()
         reviewed_ok, reviewed_reason, _reviewed_code = self._mark_reviewed_permission(_active_type, asset)
         self._set_button_state(self.ka_btn_reviewed, reviewed_ok, reviewed_reason)
-        delete_ok = (self.ka_is_draft_session and role in (ROLES['ADMIN'], ROLES['EDITOR'])) or (self.current_asset_id and status == 'Draft' and role == ROLES['ADMIN'])
-        self._set_button_state(
-            self.ka_btn_delete,
-            delete_ok,
-            self.tr('model.ka.reason.delete_enabled', default='Enabled: delete draft asset.') if delete_ok else self.tr('model.ka.reason.delete_disabled', default='Disabled: Admin + Draft required.'),
-        )
+        delete_ok, delete_reason = can_delete_entity(kind, asset, actor_id, role)
+        if self.ka_is_draft_session:
+            delete_ok = role in (ROLES['ADMIN'], ROLES['EDITOR'])
+        self._set_button_state(self.ka_btn_delete, delete_ok, delete_reason)
         # Visibility of the Discard button is driven by _set_action_visible above.
         self._set_button_state(
             self.ka_btn_discard,
@@ -1306,10 +1311,26 @@ class KnowledgeAssetsSectionMixin:
         self._set_action_visible(self.ka_btn_request_changes, (is_admin or is_reviewer) and status == 'Under Review')
         self._set_action_visible(self.ka_btn_reviewed, (is_admin or is_reviewer) and status == 'Published')
         # Admin / lifecycle actions.
-        self._set_action_visible(self.ka_btn_version, status == 'Published' and (is_admin or is_reviewer or is_editor))
-        self._set_action_visible(self.ka_btn_retire, status == 'Published' and (is_admin or is_reviewer))
+        self._set_action_visible(self.ka_btn_version, new_ver_ok)
+        self._set_action_visible(self.ka_btn_retire, retire_ok)
         self._set_action_visible(self.ka_btn_dispose, is_admin and status == 'Retired')
-        self._set_action_visible(self.ka_btn_delete, is_admin and status == 'Draft')
+        self._set_action_visible(self.ka_btn_delete, delete_ok and not self.ka_is_draft_session)
+        # The shared guard mutes disallowed buttons but leaves their native
+        # state normal. Keep keyboard activation aligned with the same policy.
+        for button, enabled in (
+            (self.ka_btn_new, is_editor or is_admin),
+            (self.ka_btn_save, editable),
+            (self.ka_btn_submit, submit_ok and not self.ka_is_draft_session),
+            (self.ka_btn_discard, self.ka_is_draft_session and (is_admin or is_editor)),
+            (self.ka_btn_publish, publish_ok),
+            (self.ka_btn_request_changes, request_ok),
+            (self.ka_btn_reviewed, reviewed_ok),
+            (self.ka_btn_version, new_ver_ok),
+            (self.ka_btn_retire, retire_ok),
+            (self.ka_btn_dispose, dispose_ok),
+            (self.ka_btn_delete, delete_ok),
+        ):
+            button.configure(state='normal' if enabled else 'disabled')
         # Update consolidated prerequisites checklist.
         self._update_prereq_checklist(asset)
         # Update lifecycle indicator + next-step banner.
@@ -1473,7 +1494,6 @@ class KnowledgeAssetsSectionMixin:
         allowed, reason = can_submit_asset_for_review(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
             return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
-        clear_pending_feedback('asset', self.current_asset_id)
         update_knowledge_asset_status(self.current_asset_id, 'Under Review', actor_id=self.current_user_actor_id)
         self.refresh_knowledge_assets_list()
         self.open_knowledge_asset(self.current_asset_id)
@@ -1483,12 +1503,17 @@ class KnowledgeAssetsSectionMixin:
             self.save_adr()
         if not self.current_asset_id:
             return
-        self.save_adr()
         asset = get_knowledge_asset(self.current_asset_id)
         allowed, reason = can_publish_asset(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
             return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
-        update_knowledge_asset_status(self.current_asset_id, 'Published', actor_id=self.current_user_actor_id)
+        try:
+            update_knowledge_asset_status(self.current_asset_id, 'Published', actor_id=self.current_user_actor_id)
+        except AssetVersionConflict:
+            return messagebox.showwarning(
+                self.tr('common.dialog.warning_title', default='Warning'),
+                self.tr('model.ka.dialog.version_conflict', default='This version cannot be published because its predecessor is no longer current.'),
+            )
         self.refresh_knowledge_assets_list()
         self.open_knowledge_asset(self.current_asset_id)
 
@@ -1499,7 +1524,13 @@ class KnowledgeAssetsSectionMixin:
         allowed, reason = can_create_new_asset_version(asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
             return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
-        new_id = clone_adr_asset_version(self.current_asset_id, actor_id=self.current_user_actor_id)
+        try:
+            new_id = clone_adr_asset_version(self.current_asset_id, actor_id=self.current_user_actor_id)
+        except AssetVersionConflict:
+            return messagebox.showwarning(
+                self.tr('common.dialog.warning_title', default='Warning'),
+                self.tr('model.ka.dialog.successor_exists', default='This asset already has a successor. Open that version to continue.'),
+            )
         self.refresh_knowledge_assets_list()
         if new_id:
             self.open_knowledge_asset(new_id)
@@ -1507,6 +1538,11 @@ class KnowledgeAssetsSectionMixin:
     def retire_adr(self):
         if not self.current_asset_id:
             return
+        asset = get_knowledge_asset(self.current_asset_id) or {}
+        allowed, reason = can_retire_entity(
+            asset.get('asset_type') or 'ADR', asset, self.current_user_actor_id, self._current_user_role())
+        if not allowed:
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
         update_knowledge_asset_status(self.current_asset_id, 'Retired', actor_id=self.current_user_actor_id)
         self.refresh_knowledge_assets_list()
         self.open_knowledge_asset(self.current_asset_id)
@@ -1530,11 +1566,15 @@ class KnowledgeAssetsSectionMixin:
             return self.discard_adr_draft()
         if not self.current_asset_id:
             return
-        asset = get_knowledge_asset(self.current_asset_id)
-        if self._current_user_role() != ROLES['ADMIN'] or (asset.get('status') or 'Draft') != 'Draft':
+        asset = get_knowledge_asset(self.current_asset_id) or {}
+        allowed, reason = can_delete_entity(
+            asset.get('asset_type') or 'ADR', asset, self.current_user_actor_id, self._current_user_role())
+        if not allowed:
+            return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
+        if asset_has_open_impact(self.current_asset_id):
             return messagebox.showwarning(
                 self.tr('common.dialog.warning_title', default='Warning'),
-                self.tr('model.ka.dialog.delete_only_draft_admin', default='Delete allowed only for Draft Decision Record by Admin.'),
+                self.tr('model.ka.dialog.linked_impact', default='Resolve the linked impact review before deleting this asset.'),
             )
         delete_knowledge_asset(self.current_asset_id, actor_id=self.current_user_actor_id)
         self.current_asset_id = None
@@ -1640,7 +1680,7 @@ class KnowledgeAssetsSectionMixin:
         )
 
     def _build_ka_lifecycle_indicator(self, parent):
-        """PART 3: Horizontal lifecycle indicator with 4 stages."""
+        """PART 3: Show withdrawal and replacement as distinct outcomes."""
         wrap = ttk.Frame(parent, style='Card.TFrame', padding=(8, 6))
         wrap.grid_columnconfigure(2, weight=1)
         ttk.Label(
@@ -1675,7 +1715,7 @@ class KnowledgeAssetsSectionMixin:
             lbl.pack(side=tk.LEFT)
             self._ka_lifecycle_stage_labels.append((stage_id, lbl))
             if idx < len(KA_LIFECYCLE_STAGES) - 1:
-                ttk.Label(stages_frame, text=' → ', style='Muted.TLabel').pack(side=tk.LEFT, padx=2)
+                ttk.Label(stages_frame, text=' / ' if stage_id == 'Superseded' else ' → ', style='Muted.TLabel').pack(side=tk.LEFT, padx=2)
         return wrap
 
     def _update_ka_lifecycle_indicator(self, status):
@@ -1683,8 +1723,6 @@ class KnowledgeAssetsSectionMixin:
         if not getattr(self, '_ka_lifecycle_stage_labels', None):
             return
         normalized = _normalize_status(status or 'Draft')
-        if normalized == 'Superseded':
-            normalized = 'Retired'
         for stage_id, lbl in self._ka_lifecycle_stage_labels:
             try:
                 if not bool(lbl.winfo_exists()):
@@ -1806,13 +1844,13 @@ class KnowledgeAssetsSectionMixin:
         if group_name:
             body = self.tr(
                 'knowledge_assets.v2.restricted.body',
-                default='This asset is Restricted. Members of the {group} access group can view its content.',
+                default='Members of the {group} access group can view its content.',
                 group=group_name,
             )
         else:
             body = self.tr(
                 'knowledge_assets.v2.restricted.body_no_group',
-                default='This asset is Restricted. Request access from your administrator to view its content.',
+                default='Request access from your administrator to view its content.',
             )
         try:
             self.ka_restricted_overlay_body_var.set(body)
@@ -2143,18 +2181,14 @@ class KnowledgeAssetsSectionMixin:
             return
         asset = get_knowledge_asset(self.current_asset_id) or {}
         kind = (asset.get('asset_type') or 'ADR').upper()
-        allowed, reason = can_request_changes_entity(asset, self.current_user_actor_id, self._current_user_role(), kind)
+        allowed, reason = can_request_changes_entity(kind, asset, self.current_user_actor_id, self._current_user_role())
         if not allowed:
             return messagebox.showwarning(self.tr('common.dialog.warning_title', default='Warning'), reason)
-        from tkinter import simpledialog
-        note = simpledialog.askstring(
-            self.tr('knowledge_assets.v2.actions.request_changes', default='Request Changes'),
-            self.tr('knowledge_assets.v2.actions.request_changes_prompt', default='Describe the changes the author should make:'),
-            parent=self,
-        )
-        if not note:
+        note = self._prompt_request_changes_note()
+        if note is None:
             return
-        update_knowledge_asset_status(self.current_asset_id, 'Draft', actor_id=self.current_user_actor_id)
+        update_knowledge_asset_status(
+            self.current_asset_id, 'Draft', actor_id=self.current_user_actor_id, feedback=note)
         self.refresh_knowledge_assets_list()
         self.open_knowledge_asset(self.current_asset_id)
 

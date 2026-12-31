@@ -16,6 +16,12 @@ from datetime import datetime, date, timedelta
 import importlib
 import importlib.util
 import ttkbootstrap as tb
+
+# Version 1 of ttkbootstrap enabled bootstyle on tkinter.ttk implicitly.
+# Version 2 keeps that compatibility layer opt-in.
+if hasattr(tb, 'enable_global_api'):
+    tb.enable_global_api()
+from ui_infra import sign_in
 from ui_infra.theme_apply import apply_ui_config
 from ui_infra.config import (
     UIConfigStore,
@@ -334,6 +340,8 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
 
     def set_language(self, language_code):
         self.localizer.set_language(language_code)
+        self.password_btn.configure(text=self.tr('auth.password'))
+        self.logout_btn.configure(text=self.tr('auth.logout'))
         self.settings['language'] = self.localizer.language
         self._save_settings()
         self.title(self.tr('app.title'))
@@ -397,8 +405,8 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         self.ui_font_size = self.ui_config.get('font_size', 'normal')
         self._applying_theme = False
         self._untitled_autocleared = {}
-        self.current_user_actor_id = self.settings.get('last_actor_id')
-        self.selected_process_id = self.settings.get('last_selected_process_id')
+        self.current_user_actor_id = None
+        self.selected_process_id = None
         initial_mode = self.ui_config.get('mode', 'light')
         self.log_step('STEP start: init style/theme')
         self.apply_theme(initial_theme, mode=initial_mode)
@@ -502,6 +510,12 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         self._timed_step('migrate_db', init_db)
         self.log_step('STEP end: migrate DB')
         self._validate_actor_data()
+        self.withdraw()
+        self.current_user_actor_id = sign_in.sign_in(self)
+        if self.current_user_actor_id is None:
+            self.destroy()
+            raise SystemExit(0)
+        self.deiconify()
 
         # ─── APP SHELL LAYOUT ───────────────────────────────────────────────────
         self.log_step('STEP start: build UI shell')
@@ -645,6 +659,11 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         self.current_user_cb.bind('<<ComboboxSelected>>', lambda _e: self._on_current_user_changed())
         self.current_role_lbl = ttk.Label(topbar, text='')
         self.current_role_lbl.grid(row=0, column=2, sticky='w')
+        self.password_btn = ttk.Button(topbar, text=self.tr('auth.password'),
+                                       command=lambda: sign_in.manage_password(self))
+        self.password_btn.grid(row=0, column=4, padx=(8, 4))
+        self.logout_btn = ttk.Button(topbar, text=self.tr('auth.logout'), command=self._on_close)
+        self.logout_btn.grid(row=0, column=5, padx=(4, 8))
         self.nav_status_var = tk.StringVar(value='')
         ttk.Label(topbar, textvariable=self.nav_status_var, style='Muted.TLabel').grid(row=0, column=3, sticky='w', padx=(12, 0))
 
@@ -679,7 +698,7 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         self.log_step('STEP end: show default page')
 
     def _write_boot_trace(self, message):
-        trace_path = Path(__file__).resolve().parent / 'boot_trace.txt'
+        trace_path = self.app_data_dir / 'boot_trace.txt'
         with trace_path.open('a', encoding='utf-8') as fh:
             fh.write(message + '\n')
 
@@ -2094,7 +2113,7 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         allowed, _reason = self._can_view_process(process)
         if allowed:
             return self._format_process_display(process)
-        return f"[Restricted] process #{process.get('id')}"
+        return self.tr('access.mask.process', id=process.get('id'))
 
     def format_asset_list_label(self, asset_row):
         asset = asset_row or {}
@@ -2110,7 +2129,7 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         if allowed:
             title = (asset.get('title') or '').strip() or f"Untitled {asset_type}"
         else:
-            title = f"[Restricted] Asset #{asset_id}"
+            title = self.tr('access.mask.asset', id=asset_id)
 
         label = f"{title} [{asset_type} {version}] ({status}) {{{classification}}}"
         if linked_pid:
@@ -2123,7 +2142,7 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
 
     def _restricted_process_placeholder(self, process, reason):
         placeholder = dict(process or {})
-        placeholder['name'] = f"[Restricted] process #{placeholder.get('id')}"
+        placeholder['name'] = self.tr('access.mask.process', id=placeholder.get('id'))
         placeholder['description'] = ''
         placeholder['_restricted'] = True
         placeholder['_view_reason'] = reason
@@ -2234,7 +2253,32 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
             except Exception:
                 pass
             return
-        self.current_user_actor_id = int(selected.split(':', 1)[0])
+        target = int(selected.split(':', 1)[0])
+        if target == self.current_user_actor_id:
+            return
+        previous = next((f'{eid}: {nm}' for eid, nm, *_ in get_all_employees()
+                         if eid == self.current_user_actor_id), '')
+        self.current_user_var.set(previous)
+        if not sign_in.challenge(self, target):
+            return
+        self.current_user_var.set(selected)
+        self.current_user_actor_id = target
+        self.cache.invalidate_global()
+        self.last_search_results = []
+        self._search_filter_cache = []
+        self._search_row_meta = {}
+        self._search_processes_by_id = {}
+        self._search_has_run = False
+        self.selected_process_id = self.current_asset_id = self.current_id = None
+        self.all_procs = []
+        self._wizard_asset_id = None
+        self.wizard_draft = {}
+        self.ka_draft_content = {}
+        self.is_draft_session = self.ka_is_draft_session = False
+        for key in ('Search', 'Dashboard'):
+            previous_page = self.pages.pop(key, None)
+            if previous_page is not None:
+                previous_page.destroy()
         actor_name = selected.split(':', 1)[1].strip()
         role = self._current_user_role()
         # Mark visualize as needing a refresh banner so the user knows the
@@ -2243,7 +2287,6 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
         self._visualize_acting_as_label = actor_name
         print(f"[ui] acting_as changed actor_id={self.current_user_actor_id} role={role}")
         print(f"[ui-safe] role change begin old_page={getattr(self, 'current_page_name', None)} new_role={role}")
-        self._set_setting('last_actor_id', self.current_user_actor_id)
         self._set_current_role_label(actor_name, role)
 
         self._ui_rebuilding = True
@@ -2281,16 +2324,15 @@ class ProcessKMSApp(ModelPageMixin, EmployeesSectionMixin, ProcessFormSectionMix
             return
         ids = {r[0] for r in rows}
         if self.current_user_actor_id not in ids:
-            admin_row = next((r for r in rows if normalize_role(r[5]) == ROLES['ADMIN']), None)
-            selected = admin_row or rows[0]
-            self.current_user_actor_id = selected[0]
+            # A removed actor never inherits a different account on refresh.
+            self.destroy()
+            return
         row = next(r for r in rows if r[0] == self.current_user_actor_id)
         self.current_user_var.set(f"{row[0]}: {row[1]}")
         self._set_current_role_label(row[1], normalize_role(row[5]))
         self._rebuild_sidebar_for_role()
         self._invalidate_role_scoped_pages()
         self._handle_role_change_navigation(self._current_user_role(), actor_id=self.current_user_actor_id)
-        self._set_setting('last_actor_id', self.current_user_actor_id)
         self._perf('load_actors_list', started)
         if hasattr(self, '_refresh_debug_panel'):
             self._refresh_debug_panel()

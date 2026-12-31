@@ -1,4 +1,4 @@
-"""Reset and recreate demo data (alias to scenario seed)."""
+"""Create a new demo database without overwriting an existing one (alias to scenario seed)."""
 
 from scripts.scenario_seed import main
 

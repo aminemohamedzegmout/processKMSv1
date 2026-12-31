@@ -19,7 +19,6 @@ from services.database_compat import (
     update_process,
     update_process_status,
 )
-from data.repositories.activity_repo import log_audit
 from governance import can_submit_for_review, get_current_user
 from ui_shared.forms.process_fields import bind_institution_department, build_process_governance_fields, get_process_field_options
 from policy.rbac import CLASSIFICATIONS
@@ -685,7 +684,9 @@ class ProcessWizardSectionMixin:
 
     def _process_wizard_can_submit(self):
         d = getattr(self, 'process_wizard_draft', self._process_wizard_blank_draft())
-        probe = {'status': 'Draft', 'classification': d.get('classification') or 'Internal', 'access_group_id': None}
+        probe = {'status': 'Draft', 'classification': d.get('classification') or 'Internal',
+                 'access_group_id': {name: gid for gid, name in get_access_groups()}.get(d.get('access_group')),
+                 'owner_actor_id': d.get('owner_actor_id')}
         if d.get('classification') in ('Confidential', 'Restricted') and d.get('access_group') in ('', 'None'):
             return False, self.tr('wizard.submit.access_group_required', default='Access group is required for Confidential/Restricted.')
         report = process_wizard_quality_report(d)
@@ -709,7 +710,7 @@ class ProcessWizardSectionMixin:
 
     def _process_wizard_save_draft(self, submit=False):
         role = self._current_user_role()
-        if role == ROLES['VIEWER']:
+        if role not in (ROLES['EDITOR'], ROLES['ADMIN']):
             self.process_wizard_error_var.set(self.tr('wizard.error.view_only_short', default='View-only. Ask Admin for edit.'))
             return
         if not self._process_wizard_validate_current_step():
@@ -767,7 +768,6 @@ class ProcessWizardSectionMixin:
                 actor_id=self.current_user_actor_id,
                 context='Process Wizard',
             )
-        log_audit(self.current_user_actor_id, 'CREATE', 'process', pid, None, get_process_by_id(pid), context='Process Wizard', notes=f'wizard_saved_tasks={len(d.get("tasks", []))};handoffs={report["handoffs_count"]}')
 
         # PART 5: persist new categories so they appear in future combobox lists.
         if d.get('category'):
@@ -776,9 +776,13 @@ class ProcessWizardSectionMixin:
         if submit:
             allowed, reason = self._process_wizard_can_submit()
             if allowed:
-                update_process_status(pid, 'Under Review', actor_id=self.current_user_actor_id, context='Process Wizard')
-                log_audit(self.current_user_actor_id, 'STATUS_CHANGE', 'process', pid, None, {'status': 'Under Review'}, context='Process Wizard', notes='SUBMIT_REVIEW')
+                try:
+                    update_process_status(pid, 'Under Review', actor_id=self.current_user_actor_id, context='Process Wizard')
+                except (PermissionError, ValueError):
+                    submit = False
+                    self.process_wizard_error_var.set(self.tr('model.process.dialog.refresh'))
             else:
+                submit = False
                 self.process_wizard_error_var.set(reason)
 
         self.process_wizard_draft = self._process_wizard_blank_draft()
